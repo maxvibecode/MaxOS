@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=App Store
+Comment=Find, install and update apps
+Icon=org.maxos.Store
+Exec=maxos-store
+Categories=System;PackageManager;
+Keywords=software;install;uninstall;download;flatpak;updates;
+Terminal=false

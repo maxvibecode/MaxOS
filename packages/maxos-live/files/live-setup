@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Prepares the live session: a passwordless account that is signed in automatically.
+# It can run again at any time, and no step may stop the others: without this account the
+# USB drive would show a sign-in screen that nobody gets past.
+user=live
+
+# Another program can hold the account files for a moment while the computer starts
+again() {
+	tries=0
+	until "$@"; do
+		tries=$((tries + 1))
+		echo "live-setup: try $tries failed: $*" >&2
+		if [ "$tries" = 10 ]; then # left over from a program that was stopped
+			rm -f /etc/passwd.lock /etc/shadow.lock /etc/group.lock /etc/gshadow.lock /etc/subuid.lock /etc/subgid.lock
+		fi
+		[ "$tries" -ge 30 ] && return 1
+		sleep 0.2
+	done
+}
+
+mkdir -p /etc/maxos
+printf '[Session]\nAutologinUser=%s\nLive=true\n' "$user" > /etc/maxos/session.conf
+
+grep -q "^$user:" /etc/passwd || again useradd --create-home --uid 1000 --shell /bin/bash --comment "MaxOS Live" "$user"
+groups=
+for group in sudo audio video plugdev netdev render input lpadmin; do
+	grep -q "^$group:" /etc/group && groups="$groups${groups:+,}$group"
+done
+[ -z "$groups" ] || again usermod --append --groups "$groups" "$user"
+again passwd --quiet --delete "$user"
+
+echo "$user ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/maxos-live
+chmod 440 /etc/sudoers.d/maxos-live
+
+# "Install MaxOS" on the desktop
+install -d -o "$user" -g "$user" "/home/$user/Desktop"
+ln -sf /usr/share/applications/org.maxos.Installer.desktop "/home/$user/Desktop/org.maxos.Installer.desktop"
+
+echo maxos-live > /etc/hostname
+hostname maxos-live
+printf '127.0.0.1\tlocalhost\n127.0.1.1\tmaxos-live\n::1\tlocalhost ip6-localhost\n' > /etc/hosts
+
+grep -q "^$user:" /etc/passwd

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Windows Apps
+Comment=Install and run Windows programs
+Icon=org.maxos.WindowsApps
+Exec=maxos-windows
+Categories=System;
+Keywords=wine;exe;msi;proton;virtual machine;
+Terminal=false

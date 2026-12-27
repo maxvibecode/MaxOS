@@ -1,0 +1,11 @@
+[Unit]
+Description=See whether the desktop works after an update
+ConditionPathExists=/boot/trial.json
+RequiresMountsFor=/boot /var/lib/maxos/updates
+After=maxos-update-finish.service
+
+[Service]
+ExecStart=/usr/bin/maxos-update watch
+
+[Install]
+WantedBy=multi-user.target

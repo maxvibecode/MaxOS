@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=USB Maker
+Comment=Put MaxOS on a flash drive
+Icon=org.maxos.UsbMaker
+Exec=maxos-usb-maker
+Categories=System;
+Keywords=flash drive;usb;iso;boot;stick;
+Terminal=false

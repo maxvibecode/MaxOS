@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that MaxOS started well
+
+[Timer]
+OnBootSec=7s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

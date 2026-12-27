@@ -1,0 +1,29 @@
+--- a/src/screencast/chooser.c
++++ b/src/screencast/chooser.c
+@@ -121,7 +121,14 @@
+ 
+ static char *get_toplevel_label(struct xdpw_toplevel *toplevel, enum xdpw_chooser_types chooser_type) {
+ 	if (chooser_type == XDPW_CHOOSER_DMENU) {
+-		return format_str("Window: %s (%s)", toplevel->title, toplevel->identifier);
++		// The chooser gets one line for each window, whatever its title is
++		char *label = format_str("Window: %s (%s)", toplevel->title ? toplevel->title : "", toplevel->identifier);
++		for (char *c = label; c && *c; c++) {
++			if (*c == '\n' || *c == '\r') {
++				*c = ' ';
++			}
++		}
++		return label;
+ 	} else {
+ 		return format_str("Window: %s", toplevel->identifier);
+ 	}
+--- a/src/screencast/screencast.c
++++ b/src/screencast/screencast.c
+@@ -492,6 +492,8 @@
+ 		return ret;
+ 	}
+ 
++	// The chooser tells who is asking
++	setenv("XDPW_APP_ID", app_id, true);
+ 	bool selection_canceled = !setup_target(ctx, sess, restore_data.version > 0 ? &restore_data : NULL, type_mask);
+ 
+ 	ret = sd_bus_message_new_method_return(msg, &reply);

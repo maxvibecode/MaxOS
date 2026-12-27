@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.25)
+project(maxos-qt LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+add_compile_options(-Wall -Wextra)
+add_link_options(-Wl,--no-undefined -Wl,--as-needed -Wl,-z,relro,-z,now)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml)
+
+# Makes Qt programs that are not part of MaxOS look like the rest of the desktop.
+# The colors come from the same class the desktop uses.
+get_target_property(QML_INCLUDES Qt6::Qml INTERFACE_INCLUDE_DIRECTORIES)
+foreach(plugin style theme)
+	add_library(maxos${plugin} MODULE ${plugin}.cpp ${DESKTOP}/core/theme.cpp ${DESKTOP}/core/theme.h)
+	target_compile_definitions(maxos${plugin} PRIVATE THEME_WITHOUT_QML QT_PLUGIN)
+	target_include_directories(maxos${plugin} PRIVATE ${DESKTOP}/core ${QML_INCLUDES})
+	set_target_properties(maxos${plugin} PROPERTIES PREFIX "")
+endforeach()
+target_link_libraries(maxosstyle PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+target_link_libraries(maxostheme PRIVATE Qt6::Core Qt6::Gui Qt6::GuiPrivate)
+install(TARGETS maxosstyle LIBRARY DESTINATION ${PLUGINS}/styles)
+install(TARGETS maxostheme LIBRARY DESTINATION ${PLUGINS}/platformthemes)

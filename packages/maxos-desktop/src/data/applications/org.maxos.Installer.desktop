@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Install MaxOS
+Comment=Put MaxOS on this computer
+Icon=org.maxos.Installer
+Exec=maxos-installer
+TryExec=maxos-install
+Categories=System;
+Keywords=setup;install;
+Terminal=false

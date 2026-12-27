@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "name": "Ridge",
+ "colors": {
+  "accent": "#ffb38a",
+  "accent2": "#c79bff",
+  "base": "#161320"
+ },
+ "wallpaper": {
+  "file": "ridge"
+ }
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Screenshot
+Comment=Take a picture of the screen
+Icon=org.maxos.Screenshot
+Exec=maxos-screenshot
+Categories=Utility;
+Keywords=snipping tool;capture;snip;screen;
+Terminal=false

@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The program that updates MaxOS has crashed: not an update, the program itself. systemd starts this each
+# time. It uses nothing of that program, because updates must not stop for good over a mistake in it.
+mkdir -p /var/lib/maxos/updates && cd /var/lib/maxos/updates || exit 0
+n=$(tr -dc 0-9 < crashes 2> /dev/null)
+n=$((${n:-0} + 1))
+echo "$n" > crashes
+echo "maxos-update has crashed $n times without a good run in between"
+
+if [ "$n" = 2 ] && [ -e state.json ]; then
+	# Perhaps it can't cope with its own notes. The history is another file and stays.
+	mv -f state.json state.crashed
+elif [ $((n % 4)) = 0 ]; then
+	# Perhaps the repaired version is there already
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get -q update
+	apt-get -q -y -o Dpkg::Options::=--force-confold install --only-upgrade maxos-tools
+fi

@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = configure ]; then
+	# mpv owns /etc/mpv/mpv.conf. It takes over our settings as long as nobody wrote others into it.
+	# The settings themselves stay outside, so that an update can improve them.
+	if [ ! -e /etc/mpv/mpv.conf ] || ! grep -q '^[a-z]' /etc/mpv/mpv.conf || grep -q '^# Media Player of MaxOS' /etc/mpv/mpv.conf; then
+		printf '%s\n' '# The settings of MaxOS. Your own go to ~/.config/mpv/mpv.conf' 'include=/usr/share/maxos/mpv.conf' >/etc/mpv/mpv.conf
+	fi
+fi

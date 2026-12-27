@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+	# Until maxos-release existed, the file belonged to maxos-base
+	if [ "$(dpkg-divert --listpackage /usr/lib/os-release)" = maxos-base ]; then dpkg-divert --package maxos-base --remove --no-rename /usr/lib/os-release >/dev/null; fi
+	dpkg-divert --package maxos-release --add --no-rename --divert /usr/lib/os-release.debian /usr/lib/os-release >/dev/null
+fi

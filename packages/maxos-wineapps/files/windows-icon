@@ -1,0 +1,27 @@
+#!/usr/bin/python3 -S
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""windows-icon FILE PICTURE.png [SIZE]: the icon of a Windows program, setup package or shortcut."""
+import struct
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_pe as pe  # noqa: E402
+
+source, target = sys.argv[1:3]
+size = int(sys.argv[3]) if len(sys.argv) > 3 else 256
+try:
+    if source.lower().endswith(".lnk"):
+        import maxos_windows as win
+        link = pe.Link(source)
+        path, number = win.split_icon(link.icon)
+        with open(win.app_icon(path, link.icon_number or number) or win.app_icon(link.target), "rb") as f:
+            data = f.read()
+    elif source.lower().endswith(".ico"):
+        with open(source, "rb") as f:
+            data = pe.best_picture(f.read(1 << 22), size)[1]
+    else:
+        data = pe.best_picture(pe.Program(source).icon(), size)[1]
+    with open(target, "wb") as f:
+        f.write(data)
+except (OSError, ValueError, TypeError, struct.error, IndexError):
+    sys.exit(1)  # the file manager shows its usual icon

@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "name": "Orbit",
+ "colors": {
+  "accent": "#c08cff",
+  "accent2": "#ff8cc6",
+  "base": "#14101f"
+ },
+ "wallpaper": {
+  "file": "orbit"
+ },
+ "corners": 18,
+ "glass": {
+  "opacity": 0.5
+ }
+}

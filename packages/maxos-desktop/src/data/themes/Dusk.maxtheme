@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "name": "Dusk",
+ "colors": {
+  "accent": "#ff9d6b",
+  "accent2": "#ff6b9a",
+  "base": "#1c1218"
+ },
+ "wallpaper": {
+  "file": "dusk"
+ },
+ "corners": 14
+}

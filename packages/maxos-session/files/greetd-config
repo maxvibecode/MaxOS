@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# With vt = "none" greetd leaves the console alone: it would switch it to text mode, and the
+# start picture would give way to a black screen. pam-login names the seat instead.
+# Writes the sign-in manager's settings from /etc/maxos/session.conf.
+# With a number: for one more person on that console, while others are signed in.
+set -eu
+# On the USB drive there must be an account, or nobody gets past the sign-in screen
+if [ -x /usr/lib/maxos/live-setup ] && grep -qw boot=live /proc/cmdline && ! grep -q '^live:' /etc/passwd; then
+	echo "The account of the live session is missing, making it now" >&2
+	/usr/lib/maxos/live-setup || true
+fi
+if [ -n "${1-}" ]; then
+	mkdir -p /run/greetd
+	printf '[general]\nservice = "maxos-login"\n\n[terminal]\nvt = %d\nswitch = true\n\n[default_session]\ncommand = "/usr/lib/maxos/greeter-session"\nuser = "_greetd"\nservice = "maxos-greeter"\n' "$1" > "/run/greetd/$1.toml"
+	exit 0
+fi
+autologin=$(sed -n 's/^AutologinUser=//p' /etc/maxos/session.conf 2>/dev/null || true)
+mkdir -p /run/greetd
+{
+	printf '[general]\nservice = "maxos-login"\n\n'
+	printf '[terminal]\nvt = "none"\n\n[default_session]\ncommand = "/usr/lib/maxos/greeter-session"\nuser = "_greetd"\nservice = "maxos-greeter"\n'
+	if [ -n "$autologin" ] && getent passwd "$autologin" >/dev/null; then
+		printf '\n[initial_session]\ncommand = "/usr/bin/maxos-session"\nuser = "%s"\n' "$autologin"
+	fi
+} > /run/greetd/config.toml

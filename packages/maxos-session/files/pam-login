@@ -1,0 +1,12 @@
+#%PAM-1.0
+# Signing in to MaxOS. Also unlocks the saved passwords (gnome-keyring).
+auth       requisite  pam_nologin.so
+@include common-auth
+auth       optional   pam_gnome_keyring.so
+@include common-account
+session    required   pam_limits.so
+session    required   pam_env.so
+session    required   pam_env.so conffile=/usr/share/maxos/login-env.conf
+@include common-session
+session    optional   pam_gnome_keyring.so auto_start
+@include common-password

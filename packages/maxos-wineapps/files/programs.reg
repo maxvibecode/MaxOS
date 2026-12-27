@@ -1,0 +1,7 @@
+Windows Registry Editor Version 5.00
+
+; Settings single programs need. Read again with every new version of the engine.
+
+; Leaves the buttons of its title bar to the compositor of Windows, unless that is off as in Windows 8.0
+[HKEY_CURRENT_USER\Software\Wine\AppDefaults\SumatraPDF.exe]
+"Version"="win8"

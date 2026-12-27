@@ -1,0 +1,4 @@
+/etc/apt/apt.conf.d/85maxos-restore
+/etc/grub.d/01_maxos
+/etc/grub.d/10_maxos
+/etc/default/grub.d/maxos.cfg

@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Makes a restore point before packages change, at most every 30 minutes.
+[ -z "${MAXOS_NO_POINT:-}" ] || exit 0
+[ -d /boot/points ] || exit 0
+[ -z "$(find /boot/points -maxdepth 1 -mindepth 1 -mmin -30 2>/dev/null)" ] || exit 0
+echo "Making a restore point..."
+/usr/bin/maxos-restore create "Before changing apps" --kind app >/dev/null

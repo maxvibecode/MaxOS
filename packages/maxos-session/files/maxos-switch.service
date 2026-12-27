@@ -1,0 +1,7 @@
+[Unit]
+Description=Lets somebody else sign in beside the running sessions
+After=maxos-login.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/maxos/switch-person

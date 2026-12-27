@@ -1,0 +1,145 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Draws the boot menu of this computer. With Secure Boot on, GRUB shows pictures but
+loads no fonts, so every line of the menu is a picture. update-grub runs this.
+
+  boot-menu FILE     one line per entry: MENU <tab> NAME <tab> ICON <tab> TEXT"""
+import os
+import shutil
+import sys
+
+SOURCE = "/usr/share/maxos/grub-theme"
+TARGET = "/boot/grub/themes/maxos"
+WIDTH, HEIGHT = 560, 28  # of one line
+SHOWN = 5  # lines before the list scrolls
+
+THEME = '''# The MaxOS boot menu. Written by /usr/lib/maxos/boot-menu
+title-text: ""
+desktop-image: "background.jpg"
+desktop-image-scale-method: "crop"
+desktop-color: "#070914"
+terminal-font: "Unifont Regular 16"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
++ image { left = 50%-66 top = 50%-{logo} width = 132 height = 132 file = "logo.png" }
++ image { left = 50%-150 top = 50%-{name} width = 300 height = 68 file = "name.png" }
++ boot_menu {
+	left = 50%-360
+	width = 720
+	top = 50%-{menu}
+	height = {height}
+	item_color = "#00000000"
+	selected_item_color = "#00000000"
+	icon_width = 560
+	icon_height = 28
+	item_icon_space = 0
+	item_height = 28
+	item_padding = 8
+	item_spacing = 26
+	menu_pixmap_style = "menu_*.png"
+	item_pixmap_style = "plain_*.png"
+	selected_item_pixmap_style = "item_*.png"
+	scrollbar = true
+	scrollbar_width = 6
+	scrollbar_thumb = "thumb_*.png"
+	scrollbar_frame = "track_*.png"
+}
++ circular_progress {
+	id = "__timeout__"
+	left = 50%-22
+	top = 50%+{timer}
+	width = 44
+	height = 44
+	num_ticks = 40
+	start_angle = -64
+	center_bitmap = "ring.png"
+	tick_bitmap = "tick.png"
+}
++ image { left = 50%-320 top = 50%+{help} width = 640 height = 26 file = "help.png" }
+'''
+
+
+def writer(cairo, picture, family, size, color):
+    pen = cairo.Context(picture)
+    options = cairo.FontOptions()
+    options.set_antialias(cairo.ANTIALIAS_GRAY)
+    options.set_hint_style(cairo.HINT_STYLE_SLIGHT)
+    pen.set_font_options(options)
+    pen.select_font_face(family)
+    pen.set_font_size(size)
+    pen.set_source_rgb(*color)
+    return pen
+
+
+def draw_line(cairo, path, icon, text):
+    picture = cairo.ImageSurface(cairo.FORMAT_ARGB32, WIDTH, HEIGHT)
+    pen = cairo.Context(picture)
+    try:
+        pen.set_source_surface(cairo.ImageSurface.create_from_png(f"{SOURCE}/icons/{icon}.png"), 0, 0)
+        pen.paint()
+    except (OSError, cairo.Error):
+        pass
+    pen = writer(cairo, picture, "Inter Medium", 19, (0.902, 0.925, 1))
+    if pen.text_extents(text).x_advance > WIDTH - 46:
+        while text and pen.text_extents(text + "…").x_advance > WIDTH - 46:
+            text = text[:-1]
+        text = text.rstrip() + "…"
+    pen.move_to(42, 20.5)
+    pen.show_text(text)
+    picture.write_to_png(path)
+
+
+def draw_failed(cairo, path, title, advice):
+    """Takes the place of the name when the last start did not reach the desktop."""
+    picture = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 68)
+    for family, size, color, y, text in (("Inter Semi Bold", 23, (1, 1, 1), 28, title), ("Inter", 15, (0.71, 0.76, 0.9), 54, advice)):
+        pen = writer(cairo, picture, family, size, color)
+        pen.move_to((640 - pen.text_extents(text).x_advance) / 2, y)
+        pen.show_text(text)
+    picture.write_to_png(path)
+
+
+def main():
+    if not os.path.isdir(SOURCE):
+        return
+    import cairo
+    lines = [line.rstrip("\n").split("\t") for line in open(sys.argv[1], encoding="utf-8", errors="replace")]
+    fresh = TARGET + ".new"
+    shutil.rmtree(fresh, ignore_errors=True)
+    os.makedirs(fresh + "/icons")
+    for name in os.listdir(SOURCE):
+        if name.endswith((".png", ".jpg")):
+            shutil.copy(f"{SOURCE}/{name}", fresh)
+    menus = {}
+    for menu, name, icon, text in lines:
+        menus[menu] = menus.get(menu, 0) + 1
+        draw_line(cairo, f"{fresh}/icons/line-{name}.png", icon, text)
+    for menu, count in menus.items():
+        height = max(3, min(count, SHOWN)) * 54 + 38  # GRUB makes no list shorter than three lines
+        top = (height + 306) // 2  # the whole block sits in the middle of the screen
+        places = {"logo": top, "name": top - 124, "menu": top - 208, "height": height, "timer": height - top + 226, "help": height - top + 278}
+        text = THEME
+        for key, value in places.items():
+            text = text.replace("{" + key + "}", str(value))
+        with open(f"{fresh}/{menu}.txt", "w", encoding="utf-8") as file:
+            file.write(text)
+        if menu == "main":
+            names = [name for where, name, _, _ in lines if where == "main"]
+            for kind, title, advice in (("failed", "MaxOS did not start last time", "If it happens again, go back to an earlier state below." if "earlier" in names else "If it happens again, look under “More ways to start”."),
+                                        ("undo", "The update did not work here", "MaxOS goes back to the version before by itself. Your files stay as they are.")):
+                draw_failed(cairo, f"{fresh}/{kind}.png", title, advice)
+                with open(f"{fresh}/{kind}.txt", "w", encoding="utf-8") as file:
+                    file.write(text.replace("left = 50%-150", "left = 50%-320").replace("width = 300", "width = 640").replace("name.png", f"{kind}.png"))
+    shutil.rmtree(TARGET + ".old", ignore_errors=True)
+    if os.path.isdir(TARGET):
+        os.rename(TARGET, TARGET + ".old")
+    os.rename(fresh, TARGET)
+    shutil.rmtree(TARGET + ".old", ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

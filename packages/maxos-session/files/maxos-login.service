@@ -1,0 +1,27 @@
+[Unit]
+Description=Sign-in screen and desktop of MaxOS
+# Not after the network and not after the start picture: both would only make people wait
+After=systemd-user-sessions.service systemd-logind.service dbus.service maxos-hardware.service maxos-live.service plymouth-start.service
+Wants=systemd-logind.service maxos-hardware.service
+After=getty@tty1.service
+Conflicts=getty@tty1.service greetd.service
+
+[Service]
+ExecStartPre=/usr/lib/maxos/greetd-config
+# Freezes the start picture. plymouth-quit.service takes it away once the desktop is there.
+ExecStartPre=-/usr/bin/plymouth deactivate
+ExecStart=/usr/sbin/greetd --config /run/greetd/config.toml
+# Should it ever crash, its sessions would stay behind and keep the screen from the next one
+ExecStopPost=-/bin/sh -c 'for s in $(loginctl show-seat seat0 -p Sessions --value); do case $(loginctl show-session $s -p Service --value) in maxos-*) systemctl stop --no-block $(loginctl show-session $s -p Scope --value) ;; esac; done'
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+Restart=always
+RestartSec=1
+StartLimitBurst=5
+StartLimitInterval=30
+
+[Install]
+Alias=display-manager.service
+WantedBy=graphical.target

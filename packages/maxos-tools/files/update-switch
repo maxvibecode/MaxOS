@@ -1,0 +1,396 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exchanges the system before anything runs from it. The initramfs calls this inside the
+system that is about to start, with the whole Btrfs file system at /run/top.
+
+  update-switch put ID            the prepared update "@next" becomes the system "@"
+  update-switch undo POINT ID     the update ID did not start: the system before it comes back
+  update-switch back POINT NAME   a restore point becomes the system, and what it replaces the point NAME
+
+An update is prepared in "@next", a copy of the system taken while people went on working.
+What they changed since then, from a new Wi-Fi password to a new account, is carried over
+here. "@points/POINT" is the state both have in common. "@" itself is only touched by the
+exchange at the very end, which the file system does in one step: a power cut at any moment
+leaves either the old system or the new one.
+"""
+import ctypes
+import fcntl
+import json
+import os
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+
+TOP = os.environ.get("MAXOS_TOP", "/run/top")
+MARK = "var/lib/maxos/update/this"  # which update a system comes from
+STALE = 3  # packages were changed after the update was prepared
+
+# Belongs to the packages of a system, or is made from them: always the update's own
+OWN = ("var/lib/dpkg/", "var/lib/apt/", "var/cache/", "var/lib/maxos/update/", "var/lib/ucf/", "var/lib/systemd/catalog/", "var/lib/initramfs-tools/",
+       "etc/ld.so.cache", "etc/udev/hwdb.bin", "usr/lib/udev/hwdb.bin", "run/", "tmp/", "boot/", "proc/", "sys/", "dev/")
+# Lists with one entry per line that both sides may have changed: "name:..."
+TABLES = {"etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/subuid", "etc/subgid"}
+
+
+def run(*command):
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def mark(system):
+    try:
+        return json.loads(read(f"{system}/{MARK}") or b"{}")
+    except ValueError:
+        return {}
+
+
+# ---------------------------------------------------------------- What changed
+
+RENAME, PATH, PATH_TO = 9, 15, 16
+
+
+def touched(before, after):
+    """Every name that may differ between two read-only snapshots. The file system knows it
+    without looking at all files: this reads the stream that "btrfs send" would send."""
+    names = {}
+    process = subprocess.Popen(["btrfs", "send", "--quiet", "--no-data", "-p", before, after], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stream = process.stdout
+    if stream.read(13) != b"btrfs-stream\0" or len(stream.read(4)) != 4:
+        raise OSError("btrfs send: " + process.stderr.read().decode(errors="replace").strip())
+    while head := stream.read(10):
+        size, command, _ = struct.unpack("<IHI", head)
+        body, at, said = stream.read(size), 0, {}
+        while at < len(body):
+            kind, length = struct.unpack_from("<HH", body, at)
+            if kind in (PATH, PATH_TO):
+                said[kind] = os.fsdecode(body[at + 4:at + 4 + length])
+            at += 4 + length
+        name = said.get(PATH)
+        if not name:
+            continue
+        names[name] = True
+        if command == RENAME:  # new files first have a made-up name
+            to = said[PATH_TO]
+            for old in [n for n in names if n.startswith(name + "/")]:
+                names[to + old[len(name):]] = True
+            names[to] = True
+    if process.wait():
+        raise OSError("btrfs send: " + process.stderr.read().decode(errors="replace").strip())
+    return sorted(names)
+
+
+def info(path):
+    try:
+        return os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def extras(path):
+    return {n: os.getxattr(path, n, follow_symlinks=False) for n in os.listxattr(path, follow_symlinks=False)}
+
+
+def same(a, b):
+    """Whether two paths hold the same thing."""
+    x, y = info(a), info(b)
+    if x is None or y is None:
+        return x is y
+    if (x.st_mode, x.st_uid, x.st_gid) != (y.st_mode, y.st_uid, y.st_gid) or extras(a) != extras(b):
+        return False
+    if stat.S_ISLNK(x.st_mode):
+        return os.readlink(a) == os.readlink(b)
+    if stat.S_ISREG(x.st_mode):
+        return x.st_size == y.st_size and (x.st_mtime_ns == y.st_mtime_ns or read(a) == read(b))
+    return x.st_rdev == y.st_rdev
+
+
+# ---------------------------------------------------------------- Carrying it over
+
+FICLONE = 0x40049409
+
+
+def remove(path):
+    now = info(path)
+    if now is None:
+        return
+    if stat.S_ISDIR(now.st_mode):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def dress(source, target, now):
+    os.lchown(target, now.st_uid, now.st_gid)
+    if not stat.S_ISLNK(now.st_mode):
+        os.chmod(target, stat.S_IMODE(now.st_mode))
+    wanted = extras(source)
+    for name in extras(target):
+        if name not in wanted:
+            os.removexattr(target, name, follow_symlinks=False)
+    for name, value in wanted.items():
+        os.setxattr(target, name, value, follow_symlinks=False)
+    os.utime(target, ns=(now.st_atime_ns, now.st_mtime_ns), follow_symlinks=False)
+
+
+def copy(source, target):
+    """Copies one thing, or a folder with all in it, without using space twice."""
+    now = os.lstat(source)
+    kind = stat.S_IFMT(now.st_mode)
+    if kind == stat.S_IFDIR:
+        there = info(target)
+        if there is None or not stat.S_ISDIR(there.st_mode):
+            remove(target)
+            os.mkdir(target)
+        for name in os.listdir(source):
+            copy(f"{source}/{name}", f"{target}/{name}")
+        return dress(source, target, now)
+    if kind == stat.S_IFSOCK:
+        return None
+    fresh = target + ".maxos-new"
+    remove(fresh)
+    if kind == stat.S_IFREG:
+        with open(source, "rb") as a, open(fresh, "wb") as b:
+            try:
+                fcntl.ioctl(b.fileno(), FICLONE, a.fileno())
+            except OSError:
+                shutil.copyfileobj(a, b)
+    elif kind == stat.S_IFLNK:
+        os.symlink(os.readlink(source), fresh)
+    else:
+        os.mknod(fresh, now.st_mode, now.st_rdev)
+    dress(source, fresh, now)
+    there = info(target)
+    if there is not None and stat.S_ISDIR(there.st_mode):
+        remove(target)
+    return os.rename(fresh, target)
+
+
+def parents(source, target, name):
+    """Makes the folders above a file that the update doesn't have."""
+    folder = ""
+    for part in name.split("/")[:-1]:
+        folder += part + "/"
+        there = info(target + folder.rstrip("/"))
+        if there is None:
+            os.mkdir(target + folder)
+            dress(source + folder.rstrip("/"), target + folder.rstrip("/"), os.lstat(source + folder.rstrip("/")))
+        elif stat.S_ISLNK(there.st_mode) and not os.path.isdir(target + folder):
+            return False
+    return True
+
+
+def merge_table(base, mine, theirs):
+    """Three versions of a list become one: accounts that a person added or changed and those that
+    a package added are all in it."""
+    def rows(data):
+        lines = [line for line in (data or b"").decode(errors="surrogateescape").splitlines() if line]
+        return {line.split(":", 1)[0] if line[0] not in "+-" else line: line for line in lines}
+    was, now, new = rows(base), rows(mine), rows(theirs)
+    result = {}
+    for name, line in now.items():
+        other = new.get(name)
+        if other == line or was.get(name) == other:
+            result[name] = line  # the update didn't touch it
+        elif was.get(name) == line:
+            if other is not None:
+                result[name] = other
+        elif other is None:
+            result[name] = line
+        else:  # both changed it, as with two new members of one group
+            a, b = line.split(":"), other.split(":")
+            if len(a) == len(b) == 4:
+                a[3] = ",".join(dict.fromkeys([m for m in a[3].split(",") + b[3].split(",") if m]))
+            result[name] = ":".join(a)
+    for name, line in new.items():
+        if name not in now and name not in was:
+            result[name] = line
+    return ("\n".join(result.values()) + "\n").encode(errors="surrogateescape")
+
+
+def numbers(path):
+    """Two accounts with one number would share their files."""
+    found = {}
+    for line in (read(path) or b"").decode(errors="replace").splitlines():
+        parts = line.split(":")
+        if len(parts) > 2:
+            found.setdefault(parts[2], []).append(parts[0])
+    return {n: names for n, names in found.items() if len(names) > 1}
+
+
+def carry_over(base, old, new, say):
+    kept = []
+    for name in touched(base, old):
+        if name.startswith(OWN) or name + "/" in OWN:
+            continue
+        was, now, then = f"{base}/{name}", f"{old}/{name}", f"{new}/{name}"
+        if same(now, was) or same(now, then):
+            continue  # it only looked like a change, or both did the same
+        if name in TABLES:
+            text = merge_table(read(was), read(now), read(then))
+            with open(then + ".maxos-new", "wb") as f:
+                f.write(text)
+            dress(now, then + ".maxos-new", os.lstat(now))
+            os.rename(then + ".maxos-new", then)
+            say(f"joined {name}")
+            continue
+        theirs = same(then, was)  # the update left it alone
+        if not theirs and name.startswith("usr/") and not name.startswith("usr/local/"):
+            kept.append(name)
+            continue  # programs come from the update
+        there = info(now)
+        if there is None:
+            remove(then)
+            say(f"removed {name}")
+        elif parents(old + "/", new + "/", name):
+            if stat.S_ISDIR(there.st_mode) and os.path.isdir(then) and not os.path.islink(then):
+                dress(now, then, there)  # what is in it comes by its own name
+            else:
+                copy(now, then)
+            say(f"carried over {name}" + ("" if theirs else " (instead of the update's version)"))
+    for table in ("etc/passwd", "etc/group"):
+        if twice := {n: names for n, names in numbers(f"{new}/{table}").items() if n not in numbers(f"{base}/{table}") and n not in numbers(f"{old}/{table}")}:
+            raise OSError(f"{table}: one number for {twice}")
+    for name in kept:
+        say(f"kept the update's version of {name}")
+
+
+# ---------------------------------------------------------------- The exchange
+
+def nested(system):
+    """Subvolumes inside a system, as Docker and virtual machines make them. A snapshot leaves
+    them out, so they have to move along."""
+    prefix = os.path.relpath(system, TOP) + "/"
+    return [line.split(" path ", 1)[1].removeprefix(prefix) for line in run("btrfs", "subvolume", "list", "-o", system).splitlines() if " path " in line]
+
+
+def move_nested(old, new, say):
+    for name in nested(old):
+        target = f"{new}/{name}"
+        if not parents(old + "/", new + "/", name):
+            continue
+        if info(target) is not None:
+            if os.listdir(target):
+                continue
+            os.rmdir(target)
+        os.rename(f"{old}/{name}", target)
+        say(f"moved {name}")
+
+
+def exchange(a, b):
+    """Both names change places in one step."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, a.encode(), -100, b.encode(), 2):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), a)
+
+
+def settle():
+    run("btrfs", "filesystem", "sync", TOP)
+
+
+def drop(path):
+    if os.path.isdir(path):
+        run("btrfs", "subvolume", "delete", path)
+
+
+def put(name, say):
+    old, new = f"{TOP}/@", f"{TOP}/@next"
+    this = mark(new)
+    if this.get("id") != name:
+        raise OSError(f"the prepared system is {this.get('id')}, not {name}")
+    if mark(old).get("id") == name:
+        raise OSError("this update is in place already")
+    point = f"{TOP}/@points/{this['point']}"
+    if read(f"{point}/var/lib/dpkg/status") != read(f"{old}/var/lib/dpkg/status"):
+        say("packages were changed since this update was prepared")
+        return STALE
+    drop(f"{TOP}/@now")
+    run("btrfs", "subvolume", "snapshot", "-r", old, f"{TOP}/@now")
+    carry_over(point, f"{TOP}/@now", new, say)
+    drop(f"{TOP}/@now")
+    move_nested(old, new, say)
+    settle()
+    exchange(old, new)
+    # The replaced system takes the place of the snapshot: it is the one to go back to
+    drop(point)
+    os.rename(new, point)
+    settle()
+    return 0
+
+
+def undo(point, name, say):
+    now, back = f"{TOP}/@", f"{TOP}/@points/{point}"
+    if mark(now).get("id") != name:
+        say("the update was never put in place")
+        return 0
+    if os.path.isdir(f"{TOP}/@next") and mark(f"{TOP}/@next").get("id") != name:
+        back = f"{TOP}/@next"  # the power went off right after the exchange
+    move_nested(now, back, say)
+    exchange(now, back)
+    drop(f"{TOP}/@failed")
+    os.rename(back, f"{TOP}/@failed")
+    settle()
+    return 0
+
+
+def back(point, name, say):
+    drop(f"{TOP}/@new")
+    run("btrfs", "subvolume", "snapshot", f"{TOP}/@points/{point}", f"{TOP}/@new")
+    if not os.path.isdir(f"{TOP}/@"):
+        os.rename(f"{TOP}/@new", f"{TOP}/@")
+        return 0
+    move_nested(f"{TOP}/@", f"{TOP}/@new", say)
+    settle()
+    exchange(f"{TOP}/@", f"{TOP}/@new")
+    os.rename(f"{TOP}/@new", f"{TOP}/@points/{name}")
+    settle()
+    return 0
+
+
+def note(text):
+    """For the log of the updates; its folder is outside of all systems"""
+    try:
+        with open(f"{TOP}/@updates/switch.log", "a", encoding="utf-8", errors="replace") as f:
+            f.write(text + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+
+
+def main():
+    lines = []
+    words = " ".join(sys.argv[1:])
+
+    def say(text):
+        lines.append(text)
+        print(text, flush=True)
+    code = 1
+    note(f"begin {words}")  # without a line for its end, the power went off meanwhile
+    try:
+        if sys.argv[1:2] == ["put"] and len(sys.argv) == 3:
+            code = put(sys.argv[2], say)
+        elif sys.argv[1:2] == ["undo"] and len(sys.argv) == 4:
+            code = undo(sys.argv[2], sys.argv[3], say)
+        elif sys.argv[1:2] == ["back"] and len(sys.argv) == 4:
+            code = back(sys.argv[2], sys.argv[3], say)
+        else:
+            print(__doc__)
+            return 2
+    except (OSError, subprocess.CalledProcessError, KeyError) as error:
+        say(f"failed: {error} {getattr(error, 'stderr', '') or ''}".strip())
+    note("\n".join([f"{words}: {code}", *("  " + line for line in lines)]))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

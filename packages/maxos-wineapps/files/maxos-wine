@@ -1,0 +1,699 @@
+#!/usr/bin/python3 -S
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Windows programs on MaxOS.
+
+  maxos-wine open FILE [ARGUMENTS]       what a double-click does: installs or starts it
+  maxos-wine run FILE [ARGUMENTS]        runs it in this terminal
+  maxos-wine start NAME [FILE...]        a program from the Start menu
+  maxos-wine install [--silent] FILE     a setup file (.exe, .msi, .zip)
+  maxos-wine uninstall NAME
+  maxos-wine apps [--json]               what is installed
+  maxos-wine set FILE graphics=opengl|vulkan|auto  version=win7|win81|win10|win11|auto
+  maxos-wine tool NAME [ARGUMENTS]       Wine's own tools: reg, msiexec, regsvr32, winecfg ...
+  maxos-wine stop                        ends every Windows program
+  maxos-wine reset                       a new, empty Windows folder; the old one is kept beside it
+"""
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_windows as win  # noqa: E402
+from maxos_windows import Problem, paths, pe  # noqa: E402
+
+AS_JSON = False
+SEEN = win.DATA + "/maxos/windows/allowed.json"
+TITLE = "Windows programs"
+
+
+def tell(part, text):
+    if AS_JSON:
+        print(json.dumps({"part": round(part, 3), "text": text}, ensure_ascii=False), flush=True)
+
+
+def dialog(*words, icon="org.maxos.WindowsApps"):
+    """Asks in a window. Without a desktop the answer is empty."""
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")) or not shutil.which("maxos-dialog"):
+        print(" ".join(words[i + 1] for i, w in enumerate(words[:-1]) if w in ("--title", "--text")).replace("\\n", "\n"), file=sys.stderr)
+        return ""
+    said = subprocess.run(["maxos-dialog", "--icon", icon, *words], capture_output=True, text=True, check=False).stdout
+    return said.split("\n")[0].strip()
+
+
+def notify(title, text, icon="org.maxos.WindowsApps", action=None):
+    """A notification; with an action it waits for the click for a while."""
+    words = ["notify-send", "-a", "MaxOS", "-i", icon, title, text]
+    try:
+        if action:
+            return subprocess.run([*words, "-A", "open=" + action, "-t", "12000"], capture_output=True, text=True, timeout=60, check=False).stdout.strip() == "open"
+        subprocess.run(words, check=False, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
+# ---------------------------------------------------------------- what went wrong
+
+# Parts that programs expect to be installed already, by the file that is missing
+PARTS = ((r"^(mfc|mfcm|msvcr|msvcp|atl|vcomp)80", "Microsoft.VCRedist.2005", "Visual C++ 2005"), (r"^(mfc|mfcm|msvcr|msvcp|atl|vcomp)90", "Microsoft.VCRedist.2008", "Visual C++ 2008"),
+         (r"^(mfc|mfcm|msvcr|msvcp|atl|vcomp)100", "Microsoft.VCRedist.2010", "Visual C++ 2010"), (r"^(mfc|mfcm|msvcr|msvcp|atl|vcomp)110", "Microsoft.VCRedist.2012", "Visual C++ 2012"),
+         (r"^(mfc|mfcm|msvcr|msvcp|atl|vcomp)120", "Microsoft.VCRedist.2013", "Visual C++ 2013"), (r"^(mfc|mfcm|msvcp|vcruntime|concrt|vcomp|vccorlib)140", "Microsoft.VCRedist.2015+", "Visual C++ 2015-2022"))
+
+
+def reason(log, name, folder, bits, crashed):
+    """Plain words for why a program doesn't run, and what can be done: (text, part to install)."""
+    guard = win.guard(folder)
+    missing = re.findall(r"Library (\S+) \(which is needed by L?\"?(.*?)\"?\) not found", log)
+    if missing:
+        library = missing[0][0].strip('"').lower()
+        for pattern, part, title in PARTS:
+            if re.search(pattern, library):
+                return f"It needs {title}, a free part from Microsoft that is not installed yet.", part + (".x64" if bits == 64 else ".x86")
+        return f"It needs the file {missing[0][0]}, which is missing. Reinstalling the program often helps.", None
+    if guard:
+        name, maybe = guard
+        return (f"It uses {name}. That runs on MaxOS only when the maker of the game has switched it on for Linux." if maybe else f"It uses {name}, which works inside the kernel of Windows and can't run on MaxOS."), None
+    if re.search(r"\.sys\b|CreateService|driver", log) and "not found" in log:
+        return "It needs a driver for Windows. MaxOS can't load those.", None
+    if "status c000007b" in log:
+        return "One of its files is made for another kind of Windows (32-bit and 64-bit are mixed).", None
+    if "Unhandled" in log:
+        return "It ran into an error it could not handle." + (" The graphics may be the reason." if re.search(r"d3d|dxgi|dxvk|vulkan|opengl32|wined3d", log, re.I) else ""), None
+    return ("It ended with an error." if crashed else "It ended right after the start."), None
+
+
+class Run:
+    """A running program and what it reports."""
+
+    def __init__(self, words, folder=None, env=None, text=TITLE):
+        self.start = time.time()
+        self.text = text
+        self.log = ""
+        self.process = subprocess.Popen([win.ENGINE, *words], cwd=folder if folder and os.path.isdir(folder) else win.HOME, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        env=win.environment({"WINEDEBUG": "-all,err+module,err+seh,err+winediag", **(env or {})}), start_new_session=True)
+
+    def read(self, seconds):
+        """Listens for a while. Says whether the program has ended."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if select.select([self.process.stderr], [], [], 0.1)[0]:
+                part = os.read(self.process.stderr.fileno(), 65536)
+                if part:
+                    self.log = (self.log + part.decode(errors="replace"))[-60000:]
+                else:
+                    time.sleep(0.1)
+            if self.process.poll() is not None:
+                while select.select([self.process.stderr], [], [], 0.15)[0]:
+                    part = os.read(self.process.stderr.fileno(), 65536)
+                    if not part:
+                        break
+                    self.log += part.decode(errors="replace")
+                return True
+        return False
+
+    @property
+    def took(self):
+        return time.time() - self.start
+
+    @property
+    def crashed(self):
+        return "Unhandled" in self.log or re.search(r"Importing dlls for .* failed|could not (load|start)|cannot find", self.log) is not None
+
+
+# ---------------------------------------------------------------- starting programs
+
+def windows_words(words):
+    """Files for a Windows program get Windows paths."""
+    return [win.inside(w) if w.startswith("/") and os.path.exists(w) else w for w in words]
+
+
+def start_program(path, arguments=(), folder=None, name=None, env=None, again=None):
+    """Starts a program with windows of its own and looks after it for the first seconds."""
+    program = pe.Program(path)
+    about = program.version()
+    name = name or about.get("ProductName") or about.get("FileDescription") or os.path.basename(path)
+    win.remember_window(os.path.basename(path), win.inside(path))
+    env = dict(env or {})
+    if win.is_game(path):
+        try:
+            import maxos_machine as machine
+            env.update(machine.environment(machine.facts(), win.setting("games.card", "auto")))
+        except (ImportError, OSError, ValueError, KeyError):
+            pass
+    run = Run([win.inside(path), *windows_words(arguments)], folder or os.path.dirname(path), env)
+    ended = run.read(25)
+    code = run.process.poll()
+    if not ended or not run.crashed and (code == 0 or run.took > 4):
+        return code or 0
+    text, part = reason(run.log, name, os.path.dirname(path), program.bits, run.crashed)
+    return failed(name, text, part, path, arguments, folder, env)
+
+
+def failed(name, text, part, path, arguments, folder, env):
+    icon = win.app_icon(win.inside(path)) or "org.maxos.WindowsApps"
+    buttons = []
+    if part:
+        buttons += ["--button", "part:Install the missing part"]
+    if win.setting("windowsapps.offerVm", True) and shutil.which("maxos-winvm"):
+        buttons += ["--button", "vm:Open it in Windows"]
+    if not part and not (env or {}).get("WINEDLLOVERRIDES"):
+        buttons += ["--button", "safe:Try other settings"]
+    answer = dialog("--title", f"{name} could not start", "--text", text, *buttons, "--button", "no:Close", icon=icon)
+    if answer == "part":
+        code = subprocess.run(["maxos-terminal", "--stay", "-e", "app", "install", "--from", "windows", "--yes", part], check=False).returncode if not shutil.which("maxos-store") else subprocess.run(["maxos-store", "--install-id", "windows:" + part], check=False).returncode
+        return start_program(path, arguments, folder, name, env) if code == 0 else 1
+    if answer == "vm":
+        os.execvp("maxos-winvm", ["maxos-winvm", "open", path, *arguments])
+    if answer == "safe":
+        # Wine's own Direct3D over OpenGL, which old programs and odd cards get along with
+        return start_program(path, arguments, folder, name, {**(env or {}), "WINEDLLOVERRIDES": "d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b", "LIBGL_ALWAYS_SOFTWARE": ""})
+    return 1
+
+
+def allowed(path, title, text, button, icon):
+    """New programs from outside are only started after a question, like on Windows."""
+    if not win.setting("windowsapps.ask", True):
+        return True
+    info = os.stat(path)
+    mark = f"{os.path.realpath(path)}|{info.st_size}|{int(info.st_mtime)}"
+    seen = win.load(SEEN, [])
+    if mark in seen or path.startswith(win.DRIVE + "/"):
+        return True
+    if dialog("--title", title, "--text", text, "--button", "yes:" + button, "--button", "no:Cancel", icon=icon) != "yes":
+        return False
+    win.save(SEEN, [*seen, mark][-500:])
+    return True
+
+
+def located(name, tell=None):
+    if name.startswith("/") or not paths.is_windows(name):
+        return os.path.abspath(name)
+    path = paths.reachable(paths.to_unix(name))
+    if not os.path.exists(path) and not os.path.isdir(win.DRIVE):
+        # C:\Windows is there from the first Windows program on
+        win.ready(tell)
+        path = paths.reachable(paths.to_unix(name))
+    return path
+
+
+def open_file(name, arguments):
+    path = located(name)
+    if not os.path.isfile(path):
+        raise Problem(f"{name} doesn't exist.")
+    if path.lower().endswith(".lnk"):
+        win.ready()
+        link = pe.Link(path)
+        target = win.unix(link.target) if link.target else ""
+        if link.advertised or not target.lower().endswith(".exe"):
+            return Run(["start", "/wait", "/unix", path]).read(20) and 0
+        if not os.path.isfile(target):
+            raise Problem(f"The program behind this shortcut is gone:\n{link.target}")
+        return start_program(target, [*shlex_windows(link.arguments), *arguments], win.unix(link.folder) if link.folder else None)
+    if pe.is_package(path):
+        about = pe.package(path)
+        title = win.tidy(about.get("ProductName") or os.path.basename(path))
+        if not allowed(path, f"Install {title}?", described(path, about.get("CompanyName"), "64" if "x64" in about.get("for", "") else "32"), "Install", "org.maxos.WindowsApps"):
+            return 0
+        return set_up(["msiexec", "/i", win.inside(path), *arguments], title, None)
+    try:
+        program = pe.Program(path)
+    except pe.Broken:
+        raise Problem(f"{os.path.basename(path)} is not a Windows program. The file may be damaged.") from None
+    if program.bits == 16 and program.dos:
+        if dialog("--title", "This program is for MS-DOS", "--text", "Windows can't run it either since 64-bit computers. DOSBox can: it is free and in the App Store.", "--button", "get:Get DOSBox", "--button", "no:Close") == "get":
+            os.execvp("maxos-store", ["maxos-store", "com.dosbox_x.DOSBox-X"])
+        return 1
+    if program.machine == pe.ARM64:
+        raise Problem("This program is made for computers with an ARM processor. Look for the version called x64 or 64-bit on the maker's page.")
+    about = program.version()
+    kind = program.installer()
+    title = about.get("ProductName") or about.get("FileDescription") or os.path.basename(path)
+    title = win.tidy(title) if kind else title.strip()
+    ico = program.icon()
+    icon = win.app_icon(win.inside(path)) if ico else None
+    if not allowed(path, f"Install {title}?" if kind else f"Run {title}?", described(path, about.get("CompanyName"), program.bits), "Install" if kind else "Run", icon or "org.maxos.WindowsApps"):
+        return 0
+    if program.console and not kind:
+        os.execvp("maxos-terminal", ["maxos-terminal", "--stay", "-e", "maxos-wine", "run", path, *arguments])
+    if kind:
+        return set_up([win.inside(path), *windows_words(arguments)], title, path)
+    win.ready()
+    return start_program(path, arguments, name=title)
+
+
+def described(path, maker, bits):
+    size = os.path.getsize(path)
+    about = f"{maker}, " if maker else ""
+    return f"{about}{bits}-bit Windows program, {size / 1e6:.0f} MB\\n{path.replace(win.HOME, '~', 1)}\\n\\nWindows programs can read and change your files. Only open those you trust." if size >= 5e5 else f"{about}{bits}-bit Windows program\\n{path.replace(win.HOME, '~', 1)}\\n\\nWindows programs can read and change your files. Only open those you trust."
+
+
+def shlex_windows(text):
+    return [m[1] if m[1] is not None else m[2] for m in re.finditer(r'"([^"]*)"|(\S+)', text or "")]
+
+
+def settle(limit=3600):
+    """Waits until no setup is running any more: many hand over to a second program."""
+    end = time.time() + limit
+    while time.time() < end:
+        busy = [n for n, line in win.processes().values() if n == "msiexec.exe" and "/v" not in [w.lower() for w in line] or re.search(r"(?i)(\\temp\\|setup|install|unins)", line[0]) and n not in win.SYSTEM]
+        if not busy:
+            return
+        time.sleep(0.5)
+
+
+def set_up(words, title, path):
+    """Runs a setup with its own windows, then brings the Start menu up to date."""
+    win.ready()
+    before = {a["key"]: a["version"] for a in win.apps(win.fresh(types=False))}
+    run = Run(words, os.path.dirname(path) if path else None)
+    run.read(1e9)
+    if run.crashed:
+        text, part = reason(run.log, title, os.path.dirname(path or "/"), 64, True)
+        return failed(title, text, part, path or paths.to_unix(words[2]), [], None, {})
+    settle()
+    registry = win.fresh()
+    new = win.menu(registry)
+    added = [a for a in win.apps(registry) if before.get(a["key"]) != a["version"] or a["key"] not in before]
+    if added or new:
+        # several setups may run at the same time: this one brought the program with the closest name
+        app = max(added, key=lambda a: win.alike(a["name"], title), default=None)
+        if app:
+            win.remember(app, new)
+            win.menu(registry)
+        name = app["name"] if app else title
+        first = max(new, key=lambda n: win.alike(n[1], name), default=(None,))[0]
+        icon = (win.apps(registry) and next((a["icon"] for a in win.apps(registry) if app and a["key"] == app["key"]), "")) or "org.maxos.WindowsApps"
+        if notify(f"{name} is installed", "You find it in the Start menu.", icon, "Open" if first else None):
+            return start_entry(first, [])
+    return 0
+
+
+def read_entry(name):
+    path = f"{win.MENU}/{name}.desktop"
+    try:
+        with open(path, encoding="utf-8") as f:
+            return dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    except OSError:
+        return None
+
+
+def start_entry(name, files):
+    fields = read_entry(name) or read_entry("windows-" + win.slug(name))
+    if not fields:  # a program from the list, by its name there
+        app = find(name)
+        fields = next((e for e in map(read_entry, entries()) if e and e.get("X-MaxOS-Windows") in (app["id"], app["key"])), None)
+        if not fields:
+            raise Problem(f"{app['name']} has no entry in the Start menu.")
+    win.ready()
+    link, program = fields.get("X-MaxOS-Link", ""), fields.get("X-MaxOS-Program", "")
+    target = win.unix(program) if program else ""
+    if not target.lower().endswith(".exe"):
+        run = Run(["start", "/wait", "/unix", link])
+        run.read(20)
+        return 0
+    if not os.path.isfile(target):
+        win.menu()
+        raise Problem(f"{fields.get('Name', name)} is not installed any more.")
+    folder = win.unix(fields["X-MaxOS-Folder"]) if fields.get("X-MaxOS-Folder") else None
+    how = fields.get("X-MaxOS-Opens", "")
+    files = [win.inside(f) if os.path.exists(f) else f for f in files]
+    if files and re.search(r"%[1LlVv*]", how):
+        words = shlex_windows(re.sub(r'^\s*("[^"]*"|\S+)', "", how, count=1))
+        for file in files[1:]:
+            subprocess.Popen([sys.executable, "-S", os.path.abspath(__file__), "start", name, paths.to_unix(file)], start_new_session=True)
+        return start_program(target, [re.sub(r"%[1LlVv*]", lambda _: files[0], w) for w in words], folder, fields.get("Name"))
+    return start_program(target, [*shlex_windows(fields.get("X-MaxOS-Arguments", "")), *files], folder, fields.get("Name"))
+
+
+def entries():
+    try:
+        return sorted(n[:-8] for n in os.listdir(win.MENU) if n.startswith("windows-") and n.endswith(".desktop"))
+    except OSError:
+        return []
+
+
+def run_here(name, arguments):
+    """In the terminal: input, output and the exit code belong to the program."""
+    tell = lambda text: print(text + " ...", file=sys.stderr) if sys.stderr.isatty() else None  # noqa: E731
+    path = located(name, tell)
+    if not os.path.isfile(path):
+        raise Problem(f"{name} doesn't exist.")
+    if pe.is_package(path) or path.lower().endswith(".lnk"):
+        return open_file(path, arguments)
+    program = pe.Program(path)
+    win.ready(tell)
+    if any(stat.S_ISFIFO(os.fstat(f).st_mode) for f in (1, 2)) and not win.server_runs():
+        # The services start with the first program and would keep the pipe open after it has ended
+        win.wine("cmd", "/d", "/c", "exit")
+    words = [win.ENGINE, win.inside(path), *windows_words(arguments)]
+    if program.console or not sys.stdin.isatty():
+        os.execvpe(words[0], words, win.environment())
+    return open_file(path, arguments)
+
+
+def note(program, flags, title, text):
+    """A message a Windows program shows beside the clock becomes a notification. Wine calls this."""
+    path = win.unix(program) if program else ""
+    fields = next((e for e in map(read_entry, entries()) if e and program and e.get("X-MaxOS-Program", "").lower() == program.lower()), None) or {}
+    name = fields.get("Name") or os.path.basename(path).rsplit(".", 1)[0] or TITLE
+    try:
+        name = fields.get("Name") or win.tidy(pe.Program(path).version().get("ProductName") or name)
+    except (OSError, ValueError, struct.error):
+        pass
+    kind = int(flags) & 15 if flags.isdigit() else 0
+    words = ["notify-send", "-a", name, "-i", fields.get("Icon") or program and win.app_icon(program) or "org.maxos.WindowsApps", "-u", "critical" if kind == 3 else "normal", "-t", "10000"]
+    ident = next((i for i in entries() if fields and read_entry(i) == fields), "")
+    if ident:
+        words += ["-h", "string:desktop-entry:" + ident]
+    subprocess.run([*words, "--", title or text, text if title else ""], check=False, timeout=10)
+
+
+# ---------------------------------------------------------------- installing and removing
+
+QUIET = {"msi": ["/qn", "/norestart"], "wix": ["/qn", "/norestart"], "nullsoft": ["/S"], "inno": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"], "burn": ["/quiet", "/norestart"], "squirrel": ["--silent"]}
+
+
+def portable(options, path, tell):
+    """Programs without a setup: MaxOS puts them in place."""
+    name = options.get("name") or re.sub(r"(?i)[-_ .]?(v?\d[\d.]*|x64|x86|win(32|64)?|portable)+$", "", os.path.basename(path).rsplit(".", 1)[0]) or os.path.basename(path)
+    folder = f"{win.DRIVE}/Program Files/{re.sub(r'[<>:/|?*]', '', name)}"
+    old = win.load(win.STATE, {"apps": {}})["apps"].get(win.slug(name), {})
+    if os.path.isdir(folder) and old.get("portable") != folder:
+        folder += " (MaxOS)"
+    os.makedirs(folder, exist_ok=True)
+    tell(0.3, f"Unpacking {name}")
+    if path.lower().endswith(".zip") or options.get("kind") == "zip":
+        if subprocess.run(["unzip", "-qo", path, "-d", folder], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode > 1:
+            raise Problem("The archive is damaged.")
+        nested = options.get("nested", "").replace("\\", "/")
+        program = f"{folder}/{nested}" if nested else ""
+        if nested and re.search(r"(?i)\.(msi|exe)$", nested) and (nested.lower().endswith(".msi") or os.path.isfile(program) and pe.Program(program).installer()):
+            install({**options, "kind": "", "nested": ""}, program, tell)
+            shutil.rmtree(folder, ignore_errors=True)
+            return
+    else:
+        program = f"{folder}/{options.get('alias') or name}".removesuffix(".exe") + ".exe"
+        shutil.copyfile(path, program)
+    if not os.path.isfile(program):
+        found = [f"{d}/{n}" for d, _, names in os.walk(folder) for n in names if n.lower().endswith(".exe") and not re.search(r"(?i)unins|setup|crash|update", n)]
+        if not found:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise Problem("There is no program in this archive.")
+        program = min(found, key=lambda f: (win.slug(name) not in win.slug(os.path.basename(f)), f.count("/"), len(f)))
+    state = win.load(win.STATE, {"apps": {}})
+    state["apps"][win.slug(name)] = {"winget": options.get("id", ""), "name": name, "version": options.get("version", ""), "portable": folder, "program": program}
+    win.save(win.STATE, state)
+    win.menu()
+
+
+def install(options, path, tell):
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise Problem(f"{path} doesn't exist.")
+    tell(0.02, "Getting ready for Windows programs")
+    win.ready()
+    kind = options.get("kind") or ("msi" if pe.is_package(path) else "zip" if path.lower().endswith(".zip") else pe.Program(path).installer() or "portable")
+    if kind in ("portable", "zip"):
+        portable(options, path, tell)
+        return
+    silent = options.get("silent")
+    given = shlex_windows(options.get("switches", ""))
+    words = (["msiexec", "/i", win.inside(path)] if kind in ("msi", "wix") else [win.inside(path)])
+    if silent:
+        words += given or QUIET.get(kind, [])
+        silent = bool(given or QUIET.get(kind))
+    words += shlex_windows(options.get("custom", ""))
+    before = {a["key"]: a["version"] for a in win.apps(win.fresh(types=False))}
+    name = options.get("name") or os.path.basename(path)
+    run, part = Run(words, os.path.dirname(path)), 0.08
+    while not run.read(1):
+        part += (0.85 - part) * 0.04
+        tell(part, f"Installing {name}" if silent else f"Follow the steps of {name}")
+        if silent and run.took > 1800:
+            run.process.kill()
+            raise Problem(f"The installer of {name} doesn't finish.")
+    tell(0.88, "Finishing")
+    settle(900)
+    registry = win.fresh()
+    now = win.apps(registry)
+    changed = [a for a in now if a["key"] not in before or before[a["key"]] != a["version"]]
+    if not changed and run.process.returncode not in (0, 105, 194):  # 1641 and 3010 mean "restart Windows"
+        if run.crashed:
+            raise Problem(f"{name} could not be installed. {reason(run.log, name, os.path.dirname(path), 64, True)[0]}")
+        raise Problem(f"The installer of {name} stopped (code {run.process.returncode})." if silent else "The installation was cancelled.")
+    tell(0.95, "Adding it to the Start menu")
+    new = win.menu(registry)
+    mine = max(changed, key=lambda a: win.alike(a["name"], name), default=None) or next((a for a in now if win.slug(name) in win.slug(a["name"])), None)
+    if mine:
+        win.remember(mine, new, **({"winget": options["id"], "name": name, "version": options.get("version", "")} if options.get("id") else {}))
+        win.menu(registry)
+
+
+def find(name):
+    entry = read_entry(name) or {}
+    wanted = entry.get("X-MaxOS-Windows") or entry.get("Name") or name
+    small, short = wanted.lower(), win.slug(wanted)
+    # What was installed in the last half minute is not in the files of the registry yet
+    for registry in (win.Registry, win.fresh):
+        installed = win.apps(registry())
+        found = [a for a in installed if small in (a["id"].lower(), a["key"].lower(), a["name"].lower())] or [a for a in installed if win.slug(a["name"]) == short] or [a for a in installed if short in win.slug(a["name"])]
+        if found:
+            return found[0]
+    raise Problem(f"No Windows program is called {name}. See what is installed with:  maxos-wine apps")
+
+
+def uninstall(name, tell):
+    win.ready()
+    app = find(name)
+    tell(0.1, f"Removing {app['name']}")
+    state = win.load(win.STATE, {"apps": {}})
+    if app.get("portable"):
+        if app["folder"].startswith(win.DRIVE + "/Program Files/"):
+            shutil.rmtree(app["folder"], ignore_errors=True)
+    else:
+        if app["msi"] or re.search(r"(?i)msiexec", app["uninstall"]):
+            code = re.search(r"\{[0-9A-Fa-f-]{36}\}", app["key"] + app["uninstall"])
+            words = ["msiexec", "/x", code[0] if code else app["key"], "/qn", "/norestart"]
+        else:
+            line = app["remove"] or app["uninstall"]
+            words = shlex_windows(line)
+            if words and not line.strip().startswith('"') and not words[0].lower().endswith(".exe"):  # C:\Program Files\... without quotes
+                m = re.match(r"(?i)^\s*(.*?\.exe)\s*(.*)$", line)
+                words = [m[1], *shlex_windows(m[2])] if m else words
+            file = win.unix(words[0]) if words else ""
+            if not os.path.isfile(file):  # already deleted by hand: only the entry is left
+                forget(app, state)
+                return
+            if not app["remove"]:
+                try:
+                    kind = pe.Program(file).installer() or ("inno" if re.match(r"(?i)unins\d+\.exe$", os.path.basename(file)) else "")
+                except (OSError, ValueError):
+                    kind = ""
+                if kind == "nullsoft":
+                    words += ["/S"]
+                elif kind == "inno":
+                    words += ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+        run, part = Run(words), 0.15
+        while not run.read(1):
+            part += (0.85 - part) * 0.06
+            tell(part, f"Removing {app['name']}")
+        end = time.time() + 600
+        while time.time() < end and any(re.search(r"(?i)(\\temp\\|unins|^au_\.exe|un_[a-z]\.exe)", line[0]) and n not in win.SYSTEM for n, line in win.processes().values()):
+            time.sleep(0.3)
+        if app["key"] in {a["key"] for a in win.apps(win.fresh(types=False))}:
+            raise Problem(f"{app['name']} is still there. Its own uninstaller was cancelled or stopped.")
+    state["apps"].pop(app["key"], None)
+    win.save(win.STATE, state)
+    tell(0.95, "Tidying up the Start menu")
+    win.menu(win.fresh())
+
+
+def forget(app, state):
+    for root in ("HKLM", "HKCU"):
+        for view in ("/reg:64", "/reg:32"):
+            win.wine("reg", "delete", f"{root}\\{win.UNINSTALL}{app['key']}", "/f", view)
+    state["apps"].pop(app["key"], None)
+    win.save(win.STATE, state)
+    win.menu(win.fresh())
+
+
+VERSIONS = ("win7", "win81", "win10", "win11")
+
+
+def programs_of(name):
+    """The .exe files that belong to a name: an installed program, an entry of the Start menu or the file itself"""
+    if not name.lower().endswith(".exe"):
+        found = [e["program"] for a in win.apps() if name.lower() in (a["id"].lower(), a["key"].lower(), a["name"].lower()) for e in win.entries_of(a)]
+        found = found or [(read_entry(name) or read_entry("windows-" + win.slug(name)) or {}).get("X-MaxOS-Program", "")]
+    else:
+        found = [name]
+    found = sorted({os.path.basename(p.replace("\\", "/")).lower() for p in found if p.lower().endswith(".exe")})
+    if not found:
+        raise Problem("Name the program, for example:  maxos-wine set game.exe graphics=opengl")
+    return found
+
+
+def settings_of(name):
+    """What was chosen for one program: {"graphics": auto|vulkan|opengl, "version": auto|win7|…}"""
+    start = "Software\\Wine\\AppDefaults\\"
+    keys = {k[len(start):].lower(): v for k, v in win.fresh(types=False).keys("user", start).items()}
+    program = programs_of(name)[0]
+    kind = keys.get(program + "\\dlloverrides", {}).get("d3d11", "")
+    version = str(keys.get(program, {}).get("Version", "auto"))
+    return {"graphics": {"builtin": "opengl", "native,builtin": "vulkan"}.get(kind, "auto"), "version": version if version in VERSIONS else "auto"}
+
+
+def change(name, words):
+    """How one program runs: its graphics and the Windows it sees."""
+    lines = ["Windows Registry Editor Version 5.00", ""]
+    for word in words:
+        what, _, how = word.partition("=")
+        if what == "version" and how in ("auto", "winxp64", *VERSIONS):
+            values = {"Version": "-" if how == "auto" else f'"{how}"'}
+            part = ""
+        elif what == "graphics" and how in ("opengl", "vulkan", "auto"):
+            values = {library: {"auto": "-", "opengl": '"builtin"', "vulkan": '"native,builtin"'}[how] for library in ("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi")}
+            part = "\\DllOverrides"
+        else:
+            raise Problem(f"{word} is not a setting. Possible: graphics=opengl|vulkan|auto  version=win7|win81|win10|win11|auto")
+        for program in programs_of(name):
+            lines += [f"[HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\{program}{part}]", *(f'"{n}"={v}' for n, v in values.items()), ""]
+    win.ready()
+    path = win.CACHE + "/change.reg"
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines))
+    try:
+        if win.wine("reg", "import", win.inside(path)).returncode:
+            raise Problem("The setting could not be saved.")
+    finally:
+        os.unlink(path)
+
+
+# ---------------------------------------------------------------- the command
+
+def options_of(words):
+    """--name VALUE pairs in front of the file."""
+    found, rest = {}, []
+    words = list(words)
+    names = {"--kind": "kind", "--id": "id", "--name": "name", "--app-version": "version", "--switches": "switches", "--custom": "custom", "--nested": "nested", "--alias": "alias"}
+    while words:
+        w = words.pop(0)
+        if w in names and words:
+            found[names[w]] = words.pop(0)
+        elif w == "--silent":
+            found["silent"] = True
+        else:
+            rest.append(w)
+    return found, rest
+
+
+def main(words):
+    global AS_JSON
+    if not words or words[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    what, rest = words[0], words[1:]
+    if what == "open" and rest:
+        return open_file(rest[0], rest[1:])
+    if what == "run" and rest:
+        return run_here(rest[0], rest[1:])
+    if what == "start" and rest:
+        return start_entry(rest[0], rest[1:])
+    if what == "note" and len(rest) == 4:
+        note(*rest)
+        return 0
+    if what == "tool" and rest:
+        win.ready()
+        os.execvpe(win.ENGINE, [win.ENGINE, *rest], win.environment())
+    if what in ("regedit", "winecfg", "taskmgr", "control"):
+        win.ready()
+        os.execvpe(win.ENGINE, [win.ENGINE, what, *rest], win.environment())
+    if "--json" in rest:
+        AS_JSON = True
+        rest = [w for w in rest if w != "--json"]
+    if what == "apps":
+        found = win.apps(win.fresh(types=False))
+        if AS_JSON:
+            print(json.dumps([{**a, "entries": win.entries_of(a)} for a in found], ensure_ascii=False))
+        else:
+            for a in found:
+                print(f"{a['name']:36} {a['version']:18} {a['developer']}")
+            if not found:
+                print("No Windows programs are installed yet. Double-click a setup file, or:  app install --from windows NAME")
+        return 0
+    if what == "install" and rest:
+        options, files = options_of(rest)
+        if len(files) != 1:
+            raise Problem("Name one setup file.")
+        install(options, files[0], tell)
+        tell(1, "Finished")
+        return 0
+    if what == "uninstall" and rest:
+        uninstall(" ".join(rest), tell)
+        tell(1, "Finished")
+        return 0
+    if what == "settings" and rest:
+        chosen = settings_of(" ".join(rest))
+        print(json.dumps(chosen) if AS_JSON else "\n".join(f"{k}={v}" for k, v in chosen.items()))
+        return 0
+    if what == "set" and len(rest) > 1:
+        change(rest[0], rest[1:])
+        return 0
+    if what == "menu":
+        win.menu(win.fresh())
+        return 0
+    if what == "watch":  # started when a program changes the Start menu by itself
+        last = None
+        for _ in range(20):
+            now = sorted((p, os.path.getmtime(p)) for p, _ in win.links() if os.path.exists(p))
+            if now == last:
+                break
+            last = now
+            time.sleep(1.5)
+        win.menu(win.fresh())
+        return 0
+    if what == "ready":
+        win.ready()
+        return 0
+    if what == "stop":
+        subprocess.run([win.SERVER, "-k"], env=win.environment(), check=False)
+        return 0
+    if what == "reset":
+        subprocess.run([win.SERVER, "-k"], env=win.environment(), check=False)
+        if os.path.isdir(win.PREFIX):
+            kept = f"{win.PREFIX}.{time.strftime('%Y-%m-%d-%H%M')}"
+            os.rename(win.PREFIX, kept)
+            print("The old Windows folder is now " + kept)
+        win.ready()
+        win.menu()
+        return 0
+    if os.path.isfile(what):  # ./program.exe in any shell
+        return run_here(what, rest)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]) or 0)
+    except Problem as problem:
+        if AS_JSON or sys.stderr.isatty() or len(sys.argv) < 2 or sys.argv[1] not in ("open", "start"):
+            print(problem, file=sys.stderr)
+        else:
+            dialog("--title", TITLE, "--text", str(problem).replace("\n", "\\n"), "--button", "ok:OK")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, struct.error) as error:
+        print(f"maxos-wine: {error}", file=sys.stderr)
+        if sys.argv[1:2] in (["open"], ["start"]) and not sys.stderr.isatty():
+            dialog("--title", TITLE, "--text", f"This file could not be opened.\\n{error}", "--button", "ok:OK")
+        sys.exit(1)

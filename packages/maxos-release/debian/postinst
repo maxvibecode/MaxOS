@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+# The trigger: maxos-tools, which has the program for it, may be set up after this package
+case $1 in configure | triggered) if [ -x /usr/lib/maxos/update-sources ]; then /usr/lib/maxos/update-sources; fi ;; esac

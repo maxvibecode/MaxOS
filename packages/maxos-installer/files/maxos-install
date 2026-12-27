@@ -1,0 +1,889 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Installs MaxOS from the live system onto a disk.
+
+  maxos-install disks              the drives of this computer and what is on them (JSON)
+  maxos-install explain PLAN       what a plan would delete and keep, in words (JSON)
+  maxos-install run PLAN           carry a plan out; prints progress as JSON lines
+
+PLAN is a JSON file, or - for standard input. Its keys:
+
+  mode        "erase" (the whole disk), "alongside" (keep what is there) or "manual"
+  disk        the drive, e.g. "/dev/sda", and "id", its identity from "disks"
+  size        alongside: bytes for MaxOS
+  shrink      alongside: the Windows partition to make smaller, or absent to use free space
+  region      alongside, manual: [start, size] in bytes, the free space for MaxOS
+  replace     manual: the partition that MaxOS takes the place of
+  delete      manual: partitions to remove first
+  home        manual: {"partition": PATH, "format": true/false} for personal files
+  efi         manual: the EFI partition to use
+  filesystem  "btrfs" (with restore points) or "ext4"
+  encrypt     a passphrase, or absent
+  user        {"name", "full", "password", "autologin"}
+  computer    its name
+  language, formats, keyboard, variant, timezone
+
+Nothing is written before every check has passed.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import ok, read, write  # noqa: E402
+
+MIB = 1 << 20
+GIB = 1 << 30
+SMALLEST = 19_000_000_000  # a drive sold as "20 GB"
+ROOM = 17_000_000_000  # the least that MaxOS needs beside another system
+TARGET = "/run/maxos-target"
+LOG = "/var/log/maxos-install.log"
+GUID = {"efi": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "bios": "21686148-6449-6E6F-744E-656564454649", "linux": "0FC63DAF-8483-4772-8E79-3D69D8477DE4"}
+
+
+class Problem(Exception):
+    """Something the person has to know, in plain words."""
+
+
+def log(text):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
+
+def run(*command, check=True, stdin=None):
+    command = [str(c) for c in command]
+    log("$ " + " ".join(command))
+    result = subprocess.run(command, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                            env=dict(os.environ, LC_ALL="C.UTF-8"))
+    if result.stdout.strip() or result.stderr.strip():
+        log((result.stdout + result.stderr).strip()[-3000:])
+    if check and result.returncode:
+        raise Problem(f"{os.path.basename(command[0])}: {(result.stderr.strip() or result.stdout.strip() or 'failed').splitlines()[-1]}")
+    return result.stdout
+
+
+def tell(**what):
+    print(json.dumps(what, ensure_ascii=False), flush=True)
+
+
+def size_text(number):
+    """Counted like Windows and the rest of MaxOS do: a drive sold as 1 TB is 932 GB"""
+    value, units = float(number), ["B", "KB", "MB", "GB", "TB", "PB"]
+    while value >= 1000 and len(units) > 1:
+        value /= 1024
+        units.pop(0)
+    return f"{value:.1f} {units[0]}" if value < 10 and units[0] not in ("B", "KB") else f"{value:.0f} {units[0]}"
+
+
+# ------------------------------------------------------------------ looking
+
+def firmware():
+    return "uefi" if os.path.isdir("/sys/firmware/efi") else "bios"
+
+
+def live_disk():
+    """The drive the live system runs from."""
+    source = run("findmnt", "-no", "SOURCE", "/run/live/medium", check=False).strip()
+    if not source.startswith("/dev/"):
+        return ""
+    parent = run("lsblk", "-no", "PKNAME", source, check=False).split()
+    return f"/dev/{parent[0]}" if parent else source
+
+
+def look_inside(path, kind):
+    """What a partition holds: used bytes, system and people. Reads only."""
+    options = {"ext4": "ro,noload", "ext3": "ro,noload", "ext2": "ro", "ntfs": "ro", "btrfs": "ro,nologreplay", "xfs": "ro,norecovery",
+               "vfat": "ro", "exfat": "ro", "f2fs": "ro,norecovery"}.get(kind)
+    found = {"used": None, "system": "", "people": [], "asleep": False}
+    if options is None:
+        return found
+    folder = tempfile.mkdtemp(prefix="maxos-look-", dir="/run")
+    drivers = [["-i", "-t", "ntfs"], ["-t", "ntfs-3g"]] if kind == "ntfs" else [["-t", kind]]
+    try:
+        if not any(ok("mount", *d, "-o", options, path, folder) for d in drivers):
+            return found
+        try:
+            space = os.statvfs(folder)
+            found["used"] = (space.f_blocks - space.f_bfree) * space.f_frsize
+            # Fast startup and hibernation leave open files in this one. The tools for NTFS
+            # find out only when they are about to write.
+            found["asleep"] = kind == "ntfs" and first_bytes(f"{folder}/hiberfil.sys", 4).lower() == b"hibr"
+            if os.path.isdir(f"{folder}/Windows/System32"):
+                found["system"] = windows_name(f"{folder}/Windows/System32/ntoskrnl.exe")
+                found["people"] = [p for p in sorted(os.listdir(f"{folder}/Users")) if os.path.isdir(f"{folder}/Users/{p}") and p not in
+                                   ("All Users", "Default", "Default User", "Public", "defaultuser0", "WDAGUtilityAccount")][:6] if os.path.isdir(f"{folder}/Users") else []
+            else:
+                for root in ("", "/@", "/root"):  # Btrfs systems keep theirs in a subvolume
+                    text = read(f"{folder}{root}/etc/os-release") or read(f"{folder}{root}/usr/lib/os-release")
+                    name = re.search(r'(?m)^PRETTY_NAME="?([^"\n]+)', text)
+                    if name:
+                        found["system"] = name[1]
+                        break
+        finally:
+            run("umount", folder, check=False)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+    return found
+
+
+def first_bytes(path, count):
+    try:
+        with open(path, "rb") as f:
+            return f.read(count)
+    except OSError:
+        return b""
+
+
+def windows_name(kernel):
+    """Windows 10 and 11 differ only in the build number inside the kernel file."""
+    try:
+        with open(kernel, "rb") as f:
+            data = f.read()
+        at = data.rfind("ProductVersion".encode("utf-16-le"))
+        version = data[at + 28:at + 80].decode("utf-16-le", "ignore").strip("\0 ")
+        major, minor, build = (int(n) for n in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
+    except (OSError, AttributeError, ValueError):
+        return "Windows"
+    if major == 10:
+        return "Windows 11" if build >= 22000 else "Windows 10"
+    return {(6, 3): "Windows 8.1", (6, 2): "Windows 8", (6, 1): "Windows 7"}.get((major, minor), "Windows")
+
+
+def ntfs_room(path):
+    """(smallest size in bytes, problem) for making an NTFS partition smaller."""
+    if look_inside(path, "ntfs")["asleep"]:
+        return None, "asleep"
+    result = subprocess.run(["ntfsresize", "--info", "--no-progress-bar", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", env=dict(os.environ, LC_ALL="C"))
+    text = result.stdout
+    log(text[-1500:])
+    least = re.search(r"You might resize at (\d+) bytes", text)
+    if least:
+        return int(least[1]), ""
+    if "hibernat" in text or "unsafe state" in text or "unclean" in text.lower():
+        return None, "asleep"
+    if "scheduled for check" in text or "chkdsk" in text or "inconsisten" in text.lower() or "marked to be fixed" in text:
+        return None, "check"
+    return None, "full" if "nearly full" in text.lower() else "check"
+
+
+def table(disk):
+    """The partition table: kind, sector size and partitions, or None."""
+    text = subprocess.run(["sfdisk", "--json", disk], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    try:
+        return json.loads(text)["partitiontable"]
+    except (ValueError, KeyError):
+        return None
+
+
+def free_regions(disk, size, t):
+    """Free areas of at least 8 MB: (start, size, inside an extended partition)."""
+    if t is None:
+        return []
+    sector = t.get("sectorsize", 512)
+    parts = [(p["start"] * sector, p["size"] * sector, p["type"].lower()) for p in t.get("partitions", [])]
+    dos = t["label"] == "dos"
+    extended = next(((s, n) for s, n, kind in parts if dos and kind in ("5", "f", "85")), None)
+    end = min(size, (t["lastlba"] + 1) * sector) if "lastlba" in t else size
+    outer = [(s, n) for s, n, kind in parts if not extended or kind in ("5", "f", "85") or not extended[0] <= s < sum(extended)]
+    inner = [(s, n) for s, n, kind in parts if extended and kind not in ("5", "f", "85") and extended[0] <= s < sum(extended)]
+
+    def gaps(used, first, last, logical):
+        at, found = first, []
+        for start, length in sorted(used) + [(last, 0)]:
+            begin = -(-(at + (MIB if logical else 0)) // MIB) * MIB
+            stop = start // MIB * MIB
+            if stop - begin >= 8 * MIB:
+                found.append((begin, stop - begin, logical))
+            at = max(at, start + length)
+        return found
+    found = gaps(outer, MIB, end, False)
+    if extended:
+        found += gaps(inner, extended[0], sum(extended), True)
+    return found
+
+
+KINDS = {"ntfs": "NTFS", "vfat": "FAT", "exfat": "exFAT", "BitLocker": "BitLocker", "crypto_LUKS": "encrypted (LUKS)", "LVM2_member": "LVM",
+         "swap": "swap", "linux_raid_member": "RAID"}
+
+
+def partitions(disk, sector, t, deep=True):
+    found = []
+    info = json.loads(run("lsblk", "--json", "--bytes", "--output", "PATH,TYPE,FSTYPE,LABEL,PARTLABEL,SIZE,MOUNTPOINTS,UUID", disk))
+    facts = {}
+
+    def walk(items):
+        for item in items:
+            facts[item["path"]] = item
+            walk(item.get("children", []))
+    walk(info["blockdevices"])
+    for p in (t or {}).get("partitions", []):
+        f = facts.get(p["node"], {})
+        kind = p["type"].lower()
+        if t["label"] == "dos" and kind in ("5", "f", "85"):
+            continue
+        item = {"path": p["node"], "start": p["start"] * sector, "size": p["size"] * sector, "type": kind, "fs": f.get("fstype") or "",
+                "label": f.get("label") or "", "name": f.get("partlabel") or p.get("name", ""), "used": None, "system": "", "people": [], "role": ""}
+        if kind == GUID["efi"].lower() or kind == "ef":
+            item["role"] = "efi"
+        elif kind == "e3c9e316-0b5c-4db8-817d-f92df00215ae":
+            item["role"] = "reserved"
+        elif kind == "de94bba4-06d1-4d40-a16a-bfd50179d6ac" or kind == "27":
+            item["role"] = "recovery"
+        elif kind == GUID["bios"].lower():
+            item["role"] = "bios"
+        if deep and item["fs"] and item["role"] not in ("reserved", "bios"):
+            item.update(look_inside(item["path"], item["fs"]))
+        item["title"] = title(item)
+        found.append(item)
+    if t is None and facts.get(disk, {}).get("fstype"):  # a file system without any partitions
+        item = {"path": disk, "start": 0, "size": facts[disk]["size"], "type": "", "fs": facts[disk]["fstype"], "label": facts[disk].get("label") or "",
+                "name": "", "used": None, "system": "", "people": [], "role": "whole"}
+        item.update(look_inside(disk, item["fs"]))
+        item["title"] = title(item)
+        found.append(item)
+    return found
+
+
+def title(p):
+    if p["system"]:
+        return p["system"]
+    known = {"efi": "Start files (EFI)", "reserved": "Microsoft reserved", "recovery": "Windows recovery", "bios": "Start area (BIOS)"}
+    if p["role"] in known:
+        return known[p["role"]]
+    if p["fs"] == "BitLocker":
+        return "Windows drive locked with BitLocker"
+    name = p["label"] or (p["name"] if p["name"] not in ("Basic data partition", "primary") else "")
+    if not name and not p["fs"]:
+        return "Unknown contents" if any(first_bytes(p["path"], 1 << 20)) else "Empty partition"
+    return name or {"swap": "Swap", "ntfs": "Windows data"}.get(p["fs"], "Data")
+
+
+def disks(deep=True):
+    """Every drive that MaxOS could go on."""
+    own = live_disk()
+    found = []
+    info = json.loads(run("lsblk", "--json", "--bytes", "--nodeps", "--output", "PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,WWN,TRAN,RM,RO,ROTA,LOG-SEC,PTTYPE"))
+    for d in info["blockdevices"]:
+        if d["type"] != "disk" or re.match(r"/dev/(zram|loop|ram|fd|sr|nbd)", d["path"]) or not d["size"]:
+            continue
+        vendor = "" if re.match(r"0x|ATA\b|NVMe\b", d["vendor"] or "") else (d["vendor"] or "").strip()
+        name = " ".join((vendor + " " + (d["model"] or "").replace("_", " ").strip()).split())
+        name = name or {"virtio": "Virtual disk"}.get(d["tran"], "Drive")
+        t = table(d["path"])
+        sector = (t or {}).get("sectorsize", d["log-sec"] or 512)
+        item = {"path": d["path"], "name": name, "size": d["size"], "sizeText": size_text(d["size"]), "serial": d["serial"] or "",
+                "id": "|".join((d["wwn"] or "", d["serial"] or "", name, str(d["size"]))), "usb": d["tran"] == "usb", "removable": bool(d["rm"]),
+                "solid": not d["rota"], "table": (t or {}).get("label", ""), "live": d["path"] == own, "problem": ""}
+        if d["ro"]:
+            item["problem"] = "readonly"
+        elif item["live"]:
+            item["problem"] = "live"
+        elif d["size"] < SMALLEST:
+            item["problem"] = "small"
+        item["partitions"] = partitions(d["path"], sector, t, deep and not item["live"])
+        item["free"] = [{"start": s, "size": n, "logical": inside} for s, n, inside in free_regions(d["path"], d["size"], t)]
+        item["beside"] = beside(item) if deep and not item["problem"] else None
+        found.append(item)
+    return found
+
+
+def beside(d):
+    """How MaxOS can go next to what is already on a drive, or why it can't."""
+    systems = [p for p in d["partitions"] if p["system"] or p["fs"] == "BitLocker"]
+    if not systems:
+        return None
+    name = next((p["system"] for p in systems if p["system"].startswith("Windows")), "") or systems[0]["system"] or "Windows"
+    result = {"system": name, "how": "", "problem": "", "least": 25 * GIB, "most": 0}
+    if (d["table"] == "gpt") != (firmware() == "uefi") and name.startswith("Windows"):
+        return dict(result, problem="firmware")
+    if d["table"] == "dos" and len((table(d["path"]) or {}).get("partitions", [])) >= 4 and not any(f["logical"] for f in d["free"]):
+        return dict(result, problem="four")
+    largest = max(d["free"], key=lambda f: f["size"], default=None)
+    if largest and largest["size"] >= 25 * GIB:
+        return dict(result, how="free", region=[largest["start"], largest["size"]], most=largest["size"], suggest=largest["size"])
+    locked = [p for p in systems if p["fs"] == "BitLocker"]
+    windows = max((p for p in d["partitions"] if p["fs"] == "ntfs" and p["role"] != "recovery"), key=lambda p: p["size"] - (p["used"] or 0), default=None)
+    if windows is None:
+        return dict(result, problem="bitlocker" if locked else "nospace")
+    least, problem = ntfs_room(windows["path"])
+    if problem:
+        return dict(result, problem=problem, partition=windows["path"])
+    # Windows keeps room to work and to update itself
+    keep = max(least + 12 * GIB, int(least * 1.15))
+    most = (windows["size"] - keep) // GIB * GIB
+    if most < 25 * GIB:
+        return dict(result, problem="nospace", partition=windows["path"])
+    return dict(result, how="shrink", shrink=windows["path"], whole=windows["size"], used=least, most=most, suggest=min(most, max(40 * GIB, most // 2)) // GIB * GIB)
+
+
+# ------------------------------------------------------------------ planning
+
+class Plan:
+    """A checked plan: which partitions go, stay and appear."""
+
+    def __init__(self, wish):
+        self.wish = wish
+        self.mode = wish.get("mode")
+        everything = {d["path"]: d for d in disks()}
+        self.disk = everything.get(wish.get("disk", ""))
+        if not self.disk:
+            raise Problem("The chosen drive is not connected any more.")
+        if wish.get("id") and wish["id"] != self.disk["id"]:
+            raise Problem("The drives have changed since you chose one. Please choose again.")
+        if self.disk["problem"]:
+            raise Problem({"live": "MaxOS is running from this drive, so it can't be installed on it.", "readonly": "This drive is write-protected.",
+                           "small": "This drive is too small. MaxOS needs 20 GB."}[self.disk["problem"]])
+        self.parts = {p["path"]: p for p in self.disk["partitions"]}
+        self.filesystem = wish.get("filesystem", "btrfs")
+        if self.filesystem not in ("btrfs", "ext4"):
+            raise Problem("MaxOS can use Btrfs or ext4.")
+        self.table = self.disk["table"]
+        self.remove, self.shrink, self.region, self.home, self.efi = [], None, None, None, None
+        {"erase": self.erase, "alongside": self.alongside, "manual": self.manual}.get(self.mode, self.unknown)()
+        self.check_person()
+
+    def unknown(self):
+        raise Problem("The plan does not say how to use the drive.")
+
+    def erase(self):
+        self.remove = list(self.parts)
+        self.table = "gpt"
+        self.region = (MIB, (self.disk["size"] - MIB) // MIB * MIB - MIB)
+
+    def alongside(self):
+        if self.wish.get("shrink"):
+            p = self.parts.get(self.wish["shrink"])
+            wanted = int(self.wish.get("size", 0)) // MIB * MIB
+            if not p or p["fs"] != "ntfs":
+                raise Problem("The Windows partition was not found.")
+            least, problem = ntfs_room(p["path"])
+            if problem:
+                raise Problem("Windows was not shut down completely, so its drive can't be changed safely.")
+            if wanted < ROOM or p["size"] - wanted < least + 2 * GIB:
+                raise Problem("There is not enough room for both systems with this size.")
+            end = p["start"] + p["size"]
+            start = (end - wanted) // MIB * MIB
+            self.shrink = (p, start - p["start"])
+            self.region = (start, end // MIB * MIB - start)
+        else:
+            self.region = self.free_region()
+        self.efi = self.find_efi()
+
+    def manual(self):
+        for path in self.wish.get("delete", []):
+            if path not in self.parts:
+                raise Problem(f"The partition {path} does not exist.")
+            self.remove.append(path)
+        if self.wish.get("replace"):
+            p = self.parts.get(self.wish["replace"])
+            if not p:
+                raise Problem("The partition for MaxOS does not exist.")
+            self.remove.append(p["path"])
+            self.region = (-(-p["start"] // MIB) * MIB, 0)
+            self.region = (self.region[0], (p["start"] + p["size"]) // MIB * MIB - self.region[0])
+        else:
+            self.region = self.free_region()
+        home = self.wish.get("home")
+        if home:
+            p = self.parts.get(home.get("partition"))
+            if not p or p["path"] in self.remove:
+                raise Problem("The partition for personal files does not exist.")
+            if not home.get("format") and p["fs"] not in ("ext4", "btrfs", "xfs"):
+                raise Problem("Personal files need a partition with ext4, Btrfs or XFS. Choose to format it, or another one.")
+            self.home = (p, bool(home.get("format")))
+        self.efi = self.find_efi(self.wish.get("efi"))
+
+    def free_region(self):
+        start, size = (int(n) for n in self.wish.get("region") or (0, 0))
+        gone = [self.parts[p] for p in self.remove]
+        # Space that becomes free first counts as well
+        areas = sorted([(f["start"], f["size"]) for f in self.disk["free"]] + [(p["start"], p["size"]) for p in gone])
+        merged = []
+        for s, n in areas:
+            if merged and s <= merged[-1][0] + merged[-1][1] + 2 * MIB:
+                merged[-1] = (merged[-1][0], max(merged[-1][0] + merged[-1][1], s + n) - merged[-1][0])
+            else:
+                merged.append((s, n))
+        for s, n in merged:
+            begin, end = -(-max(s, start) // MIB) * MIB, min(s + n, start + size) // MIB * MIB
+            if size and start + MIB >= s and start < s + n and end - begin >= ROOM:
+                return begin, end - begin
+        raise Problem("The space for MaxOS is not free, or it is smaller than 17 GB.")
+
+    def find_efi(self, wanted=None):
+        """An EFI partition to share. None means that a new one is made."""
+        if firmware() != "uefi" or self.table != "gpt":
+            return None
+        choices = [p for p in self.disk["partitions"] if p["role"] == "efi" and p["path"] not in self.remove and p["fs"] == "vfat"]
+        if wanted:
+            choices = [p for p in choices if p["path"] == wanted]
+            if not choices:
+                raise Problem("The chosen EFI partition can't be used.")
+        for p in choices:
+            if p["size"] - (p["used"] or 0) >= 25 * MIB and not self.other_debian(p["path"]):
+                return p
+        return None
+
+    @staticmethod
+    def other_debian(path):
+        """Debian's signed boot loader always reads EFI/debian/grub.cfg. When another
+        system owns that file, MaxOS brings an EFI partition of its own."""
+        folder = tempfile.mkdtemp(prefix="maxos-look-", dir="/run")
+        taken = True
+        if ok("mount", "-t", "vfat", "-o", "ro", path, folder):
+            text = read(f"{folder}/EFI/debian/grub.cfg")
+            taken = bool(text) and "MaxOS" not in text
+            run("umount", folder, check=False)
+        os.rmdir(folder)
+        return taken
+
+    def check_person(self):
+        user = self.wish.get("user") or {}
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user.get("name", "")):
+            raise Problem("A user name has small letters, digits, - and _, and starts with a letter.")
+        if user["name"] in {line.split(":")[0] for line in read("/etc/passwd").splitlines()} - {"live"}:
+            raise Problem(f"The system uses the name {user['name']} itself. Please choose another one.")
+        if not user.get("password"):
+            raise Problem("The password can't be empty.")
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", self.wish.get("computer", "")):
+            raise Problem("The name of the computer can have letters, digits and - only.")
+        if "encrypt" in self.wish and self.wish["encrypt"] is not None and len(self.wish["encrypt"]) < 8:
+            raise Problem("The passphrase for the drive needs 8 characters or more.")
+        if not os.path.exists(f"/usr/share/zoneinfo/{self.wish.get('timezone', 'Etc/UTC')}"):
+            raise Problem("This time zone does not exist.")
+
+    def explain(self):
+        """The truth about a plan, for the last question before it starts."""
+        def words(p):
+            text = [size_text(p["size"])]
+            if p["used"] and p["role"] not in ("efi", "recovery", "reserved"):
+                text.append(f"{size_text(p['used'])} used")
+            if p["people"]:
+                text.append("files of " + ", ".join(p["people"]))
+            return {"path": p["path"], "title": p["title"], "text": ", ".join(text), "system": bool(p["system"])}
+        lost = [words(self.parts[p]) for p in self.remove]
+        if self.home and self.home[1]:
+            lost.append(words(self.home[0]))
+        gone = {p["path"] for p in lost}
+        kept = [words(p) for p in self.disk["partitions"] if p["path"] not in gone]
+        name = f"{self.disk['name']} ({self.disk['sizeText']}, {self.disk['path']})"
+        return {"disk": name, "path": self.disk["path"], "lost": lost, "kept": kept, "everything": self.mode == "erase", "space": self.region[1],
+                "shrink": {"title": self.shrink[0]["title"], "from": self.shrink[0]["size"], "to": self.shrink[1]} if self.shrink else None,
+                "encrypted": bool(self.wish.get("encrypt")), "besides": any(p["system"] for p in kept)}
+
+
+# ------------------------------------------------------------------ doing
+
+class Installer:
+    def __init__(self, plan):
+        self.plan, self.wish, self.disk = plan, plan.wish, plan.disk["path"]
+        self.mapper = None
+        self.new = {}
+        self.part = 0.0
+
+    def at(self, part, text):
+        self.part = part
+        log(f"--- {part:.2f} {text}")
+        tell(part=round(part, 4), text=text)
+
+    def go(self):
+        started = time.monotonic()
+        try:
+            self.at(0.01, "Preparing the drive")
+            self.release()
+            self.partition()
+            self.format()
+            self.mount()
+            self.copy()
+            self.configure()
+            self.boot()
+        finally:
+            self.unmount()
+        log(f"finished after {time.monotonic() - started:.0f} s")
+        tell(part=1, text="Done", done=True, seconds=round(time.monotonic() - started))
+
+    def release(self):
+        """Lets go of the drive: the live desktop may have opened some of it."""
+        info = json.loads(run("lsblk", "--json", "--output", "PATH,TYPE,MOUNTPOINTS", self.disk))
+
+        def walk(items):
+            for item in items:
+                walk(item.get("children", []))
+                for place in item.get("mountpoints") or []:
+                    if place == "[SWAP]":
+                        run("swapoff", item["path"])
+                    elif place:
+                        run("umount", place)
+                if item["type"] == "crypt":
+                    run("cryptsetup", "close", item["path"], check=False)
+        walk(info["blockdevices"])
+        run("umount", "-R", TARGET, check=False)
+
+    def sfdisk(self, *options, script=""):
+        run("sfdisk", "--no-reread", "--wipe", "always", "--wipe-partitions", "always", *options, stdin=script)
+        self.settle()
+
+    def settle(self):
+        for _ in range(20):
+            if ok("partprobe", self.disk) or ok("blockdev", "--rereadpt", self.disk):
+                break
+            time.sleep(0.3)
+        run("udevadm", "settle", "--timeout=15", check=False)
+
+    def partition(self):
+        plan, sector = self.plan, (table(self.disk) or {}).get("sectorsize", 0) or int(read(f"/sys/block/{os.path.basename(self.disk)}/queue/logical_block_size", "512"))
+        if plan.mode == "erase":
+            for p in plan.parts.values():
+                if p["path"] != self.disk:
+                    run("wipefs", "--all", "--force", p["path"], check=False)
+            run("wipefs", "--all", "--force", self.disk)
+            self.sfdisk(self.disk, script="label: gpt\n")
+        else:
+            if plan.shrink:
+                part, size = plan.shrink
+                self.at(0.02, f"Making room beside {part['title']}")
+                # The file system first, a little smaller than its partition will be
+                run("ntfsresize", "--force", "--force", "--no-progress-bar", "--size", size - MIB, part["path"], stdin="y\n")
+                run("sfdisk", "--no-reread", "--partno", self.number(part["path"]), self.disk, stdin=f",{size // sector}\n")
+                self.settle()
+                run("ntfsresize", "--force", "--force", "--no-progress-bar", part["path"], stdin="y\n")
+            if plan.remove:
+                run("sfdisk", "--no-reread", "--delete", self.disk, *[self.number(p) for p in plan.remove])
+                self.settle()
+
+        gpt = plan.table == "gpt"
+        start, size = plan.region
+        wanted = []
+        if gpt and (plan.mode == "erase" or firmware() == "bios") and not any(p["role"] == "bios" and p["path"] not in plan.remove for p in plan.parts.values()):
+            wanted.append(("bios", MIB, "bios", "Start area"))
+        if gpt and (plan.mode == "erase" or firmware() == "uefi") and plan.efi is None:
+            wanted.append(("efi", 512 * MIB, "efi", "EFI"))
+        wanted += [("boot", GIB, "linux", "MaxOS start"), ("root", None, "linux", "MaxOS")]
+        extended = not gpt and self.needs_extended()
+        lines, at, places = [], start, {}
+        if extended:
+            lines.append(f"start={start // sector}, size={size // sector}, type=5")
+            at += MIB
+        logical = extended or (not gpt and any(f["logical"] and f["start"] <= start < f["start"] + f["size"] for f in plan.disk["free"]))
+        inner = 5 + sum(1 for p in (table(self.disk) or {}).get("partitions", []) if int(self.number(p["node"])) > 4)
+        for name, length, kind, label in wanted:
+            length = length or start + size - at
+            code = GUID[kind] if gpt else "83"
+            number = f"{self.disk}{'p' if self.disk[-1].isdigit() else ''}{inner} : " if logical else ""  # sfdisk would make it a primary one
+            lines.append(f"{number}start={at // sector}, size={length // sector}, type={code}" + (f', name="{label}"' if gpt else ""))
+            inner += 1
+            places[name] = at // sector
+            at += length + (MIB if logical else 0)
+        self.sfdisk("--append", self.disk, script="\n".join(lines) + "\n") if plan.mode != "erase" else self.sfdisk(self.disk, script="label: gpt\n" + "\n".join(lines) + "\n")
+        found = {p["start"]: p["node"] for p in table(self.disk)["partitions"]}
+        self.new = {name: found[s] for name, s in places.items()}
+        for path in self.new.values():
+            for _ in range(40):
+                if os.path.exists(path):
+                    break
+                time.sleep(0.25)
+            run("wipefs", "--all", "--force", path, check=False)
+        # Partitions inside an extended one get new numbers when others go
+        if plan.efi:
+            self.new["efi"] = found[plan.efi["start"] // sector]
+        if plan.home:
+            self.new["home"] = found[plan.home[0]["start"] // sector]
+        if gpt and (plan.mode == "erase" or firmware() == "bios"):
+            # Some old computers only start from a disk that is marked as active
+            run("parted", "--script", self.disk, "disk_set", "pmbr_boot", "on", check=False)
+            self.settle()
+
+    def number(self, path):
+        return re.search(r"(\d+)$", path)[1]
+
+    def needs_extended(self):
+        parts = table(self.disk).get("partitions", [])
+        if any(p["type"].lower() in ("5", "f", "85") for p in parts):
+            return False
+        return len(parts) > 2  # not enough room for two more primary partitions
+
+    def format(self):
+        self.at(0.04, "Preparing the drive")
+        if "efi" in self.new and not self.plan.efi:
+            run("mkfs.vfat", "-F", "32", "-n", "MAXOS_EFI", self.new["efi"])
+        run("mkfs.ext4", "-q", "-F", "-L", "maxos-boot", "-m", "1", self.new["boot"])
+        root = self.new["root"]
+        if self.wish.get("encrypt"):
+            self.at(0.05, "Encrypting the drive")
+            run("cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--label", "maxos-encrypted", "--key-file", "-", root, stdin=self.wish["encrypt"])
+            run("cryptsetup", "open", "--allow-discards", "--key-file", "-", root, "maxos", stdin=self.wish["encrypt"])
+            self.mapper = root
+            root = "/dev/mapper/maxos"
+        self.root = root
+        if self.plan.filesystem == "btrfs":
+            run("mkfs.btrfs", "--quiet", "--force", "--label", "MaxOS", root)
+        else:
+            run("mkfs.ext4", "-q", "-F", "-L", "MaxOS", root)
+        if self.plan.home and self.plan.home[1]:
+            run("mkfs.btrfs" if self.plan.filesystem == "btrfs" else "mkfs.ext4", *(["--quiet", "--force", "--label"] if self.plan.filesystem == "btrfs" else ["-q", "-F", "-L"]), "Personal", self.new["home"])
+
+    def subvolumes(self):
+        # Apps from Flathub and the notes and downloads of updates stay when the system is
+        # exchanged by an update or by going back
+        found = [("@", ""), ("@home", "home"), ("@log", "var/log"), ("@flatpak", "var/lib/flatpak"), ("@updates", "var/lib/maxos/updates")]
+        return [f for f in found if f[0] != "@home" or not self.plan.home]
+
+    def mount(self):
+        os.makedirs(TARGET, exist_ok=True)
+        if self.plan.filesystem == "btrfs":
+            run("mount", "-t", "btrfs", self.root, TARGET)
+            for name, _ in self.subvolumes():
+                run("btrfs", "subvolume", "create", f"{TARGET}/{name}")
+            os.makedirs(f"{TARGET}/@points")
+            run("umount", TARGET)
+            run("mount", "-t", "btrfs", "-o", "noatime,compress=zstd:1,subvol=@", self.root, TARGET)
+        else:
+            run("mount", "-o", "noatime", self.root, TARGET)
+
+    def mount_rest(self):
+        """The parts with a place of their own. They come after copying, because hard
+        links can't lead from one to another."""
+        rest = [(["-o", "noatime"], self.new["boot"], "boot")]
+        if "home" in self.new:
+            rest.append(([], self.new["home"], "home"))
+        if self.plan.filesystem == "btrfs":
+            rest += [(["-t", "btrfs", "-o", f"noatime,compress=zstd:1,subvol={name}"], self.root, place) for name, place in self.subvolumes() if place]
+        for options, device, place in rest:
+            folder, aside = f"{TARGET}/{place}", f"{TARGET}/{place}.old"
+            os.makedirs(folder, exist_ok=True)
+            os.rename(folder, aside)
+            os.mkdir(folder)
+            run("mount", *options, device, folder)
+            run("cp", "-a", "--no-target-directory", aside, folder)
+            shutil.rmtree(aside)
+        if "efi" in self.new:
+            os.makedirs(f"{TARGET}/boot/efi", exist_ok=True)
+            run("mount", "-t", "vfat", "-o", "umask=0077", self.new["efi"], f"{TARGET}/boot/efi")
+
+    def copy(self):
+        self.at(0.07, "Copying MaxOS")
+        image = next((p for p in ("/run/live/medium/live/filesystem.squashfs", "/lib/live/mount/medium/live/filesystem.squashfs") if os.path.exists(p)), None)
+        if not image:
+            raise Problem("The MaxOS files on the USB drive can't be read.")
+        command = ["unsquashfs", "-force", "-percentage", "-dest", TARGET, image]
+        log("$ " + " ".join(command))
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            text, last = b"", 0
+            while chunk := process.stdout.read1(4096):
+                text = (text + chunk)[-4000:]
+                numbers = re.findall(rb"(\d{1,3})(?=[\r\n%])", chunk)
+                if numbers and int(numbers[-1]) > last and int(numbers[-1]) <= 100:
+                    last = int(numbers[-1])
+                    self.at(0.07 + 0.63 * last / 100, "Copying MaxOS")
+        if process.returncode:
+            log(text.decode(errors="replace"))
+            raise Problem("Copying stopped. The USB drive or the disk may be damaged." if process.returncode != 1 or b"No space" not in text else "The drive is full.")
+        # GLib doesn't trust its list of modules when a module arrived on the disk after it. Then every
+        # program would load all of them, and one of them starts the services for network drives.
+        for modules in glob.glob(f"{TARGET}/usr/lib/*/gio/modules/giomodule.cache"):
+            os.utime(modules)
+        run("sync", "-f", TARGET)
+        self.mount_rest()
+
+    def chroot(self, *command, stdin=None, check=True):
+        return run("chroot", TARGET, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LC_ALL=C.UTF-8", "DEBIAN_FRONTEND=noninteractive",
+                   "MAXOS_NO_POINT=1", *command, stdin=stdin, check=check)
+
+    def uuid(self, path):
+        return run("blkid", "-c", "/dev/null", "-s", "UUID", "-o", "value", path).strip()
+
+    def configure(self):
+        wish, t = self.wish, TARGET
+        self.at(0.71, "Setting up your computer")
+        for place, kind in (("proc", "proc"), ("sys", "sysfs")):
+            run("mount", "-t", kind, kind, f"{t}/{place}")
+        run("mount", "--rbind", "/dev", f"{t}/dev")
+        run("mount", "--make-rslave", f"{t}/dev")
+        run("mount", "-t", "tmpfs", "tmpfs", f"{t}/run")
+        os.makedirs(f"{t}/run/udev", exist_ok=True)
+        run("mount", "--bind", "/run/udev", f"{t}/run/udev")
+        if firmware() == "uefi":
+            run("mount", "-t", "efivarfs", "efivarfs", f"{t}/sys/firmware/efi/efivars", check=False)
+
+        lines = ["# What is mounted where. Made by the MaxOS installer."]
+        root = f"UUID={self.uuid(self.root)}"
+        if self.plan.filesystem == "btrfs":
+            for name, place in self.subvolumes():
+                lines.append(f"{root}\t/{place}\tbtrfs\tnoatime,compress=zstd:1,subvol={name}\t0 0")
+        else:
+            lines.append(f"{root}\t/\text4\tnoatime,errors=remount-ro\t0 1")
+        lines.append(f"UUID={self.uuid(self.new['boot'])}\t/boot\text4\tnoatime\t0 2")
+        if "home" in self.new:
+            kind = run("blkid", "-c", "/dev/null", "-s", "TYPE", "-o", "value", self.new["home"]).strip()
+            lines.append(f"UUID={self.uuid(self.new['home'])}\t/home\t{kind}\tnoatime\t0 {0 if kind != 'ext4' else 2}")
+        if "efi" in self.new:
+            lines.append(f"UUID={self.uuid(self.new['efi'])}\t/boot/efi\tvfat\tumask=0077,nofail,noauto,x-systemd.automount,x-systemd.idle-timeout=60\t0 0")
+        write(f"{t}/etc/fstab", "\n".join(lines) + "\n")
+        if self.mapper:
+            write(f"{t}/etc/crypttab", f"# The encrypted drive, opened with the passphrase at every start\nmaxos\tUUID={self.uuid(self.mapper)}\tnone\tluks,discard\n")
+
+        name = wish["computer"]
+        write(f"{t}/etc/hostname", name + "\n")
+        write(f"{t}/etc/hosts", f"127.0.0.1\tlocalhost\n127.0.1.1\t{name}\n::1\tlocalhost ip6-localhost ip6-loopback\n")
+        write(f"{t}/etc/machine-id", "")
+        run("systemd-machine-id-setup", f"--root={t}")
+        zone = wish.get("timezone") or "Etc/UTC"
+        if os.path.lexists(f"{t}/etc/localtime"):
+            os.remove(f"{t}/etc/localtime")
+        os.symlink(f"/usr/share/zoneinfo/{zone}", f"{t}/etc/localtime")
+        write(f"{t}/etc/timezone", zone + "\n")
+        besides = self.plan.explain()["besides"]
+        windows = any(p["system"].startswith("Windows") or p["fs"] == "BitLocker" for p in self.plan.disk["partitions"] if p["path"] not in self.plan.remove)
+        if windows:
+            write(f"{t}/etc/adjtime", "0.0 0 0.0\n0\nLOCAL\n")  # Windows keeps the clock in local time
+        if besides or windows:
+            write(f"{t}/etc/maxos/other-systems", "The boot menu waits for a choice, because this computer has another system too.\n")
+
+        self.at(0.73, "Setting up your language")
+        language = wish.get("language") or "en_US.UTF-8"
+        formats = wish.get("formats") or language
+        self.chroot("/usr/lib/maxos/admin", "locale", language, *([formats] if formats != language else []))
+        if formats != language:
+            text = read(f"{t}/etc/default/locale")
+            write(f"{t}/etc/default/locale", text + "".join(f"{key}={formats}\n" for key in ("LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MEASUREMENT", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE")))
+        self.chroot("/usr/lib/maxos/admin", "keyboard", wish.get("keyboard") or "us", wish.get("variant") or "")
+
+        self.at(0.76, "Creating your account")
+        user = wish["user"]
+        groups = [g for g in ("sudo", "audio", "video", "plugdev", "netdev", "input", "render", "lpadmin", "scanner", "bluetooth", "dialout", "kvm") if re.search(rf"(?m)^{g}:", read(f"{t}/etc/group"))]
+        full = re.sub(r"[:,\n]", " ", user.get("full", "")).strip()
+        existing = os.path.isdir(f"{t}/home/{user['name']}")
+        self.chroot("useradd", *([] if existing else ["--create-home"]), "--shell", "/bin/bash", "--groups", ",".join(groups), "--comment", full, user["name"])
+        self.chroot("chpasswd", stdin=f"{user['name']}:{user['password']}\n")
+        self.chroot("passwd", "--lock", "root")
+        write(f"{t}/etc/maxos/session.conf", f"[Session]\nAutologinUser={user['name'] if user.get('autologin') else ''}\n")
+        self.keep_choices(user["name"])
+
+        self.at(0.79, "Removing the parts only the USB drive needs")
+        gone = [p for p in ("maxos-installer", "maxos-live", "live-boot", "live-boot-initramfs-tools", "live-tools") if ok("chroot", t, "dpkg-query", "-s", p)]
+        self.chroot("dpkg", "--purge", "--force-depends", *gone)
+
+    def keep_choices(self, name):
+        """What was set up while trying MaxOS moves in too: networks and the look."""
+        folder = "/etc/NetworkManager/system-connections"
+        for file in os.listdir(folder) if os.path.isdir(folder) else []:
+            os.makedirs(TARGET + folder, exist_ok=True)
+            shutil.copy2(f"{folder}/{file}", f"{TARGET}{folder}/{file}")
+            os.chmod(f"{TARGET}{folder}/{file}", 0o600)
+        source, home = "/home/live/.config/maxos", f"{TARGET}/home/{name}"
+        files = [f for f in ("theme.json", "settings.json") if os.path.isfile(f"{source}/{f}") and not os.path.exists(f"{home}/.config/maxos/{f}")]
+        if files:
+            os.makedirs(f"{home}/.config/maxos", exist_ok=True)
+            for file in files:
+                shutil.copy(f"{source}/{file}", f"{home}/.config/maxos/{file}")
+            self.chroot("chown", "-R", f"{name}:{name}", f"/home/{name}/.config")
+
+    def boot(self):
+        t = TARGET
+        self.at(0.82, "Making the computer start with MaxOS")
+        self.swap()
+        disk = next((f"/dev/disk/by-id/{n}" for n in sorted(os.listdir("/dev/disk/by-id")) if os.path.realpath(f"/dev/disk/by-id/{n}") == self.disk), self.disk) if os.path.isdir("/dev/disk/by-id") else self.disk
+        gpt = self.plan.table == "gpt"
+        bios = firmware() == "bios" or (gpt and self.plan.mode == "erase")
+        write(f"{t}/etc/maxos/boot.conf", "# How this computer starts. Used when the boot loader gets an update.\n"
+              f"BIOS={disk if bios else ''}\nEFI={'yes' if 'efi' in self.new else 'no'}\nFALLBACK={'yes' if self.plan.efi is None else 'no'}\n")
+        write(f"{t}/etc/initramfs-tools/update-initramfs.conf", "update_initramfs=yes\nbackup_initramfs=no\n")
+        self.at(0.84, "Preparing the first start")
+        self.chroot("update-initramfs", "-c", "-k", "all")
+        self.at(0.93, "Making the computer start with MaxOS")
+        os.makedirs(f"{t}/boot/grub", exist_ok=True)
+        self.chroot("/usr/lib/maxos/boot-install")
+        self.chroot("grub-editenv", "/boot/grub/grubenv", "create")
+        self.chroot("update-grub")
+        if not os.path.exists(f"{t}/boot/grub/grub.cfg"):
+            raise Problem("The boot menu could not be written.")
+        self.at(0.97, "Finishing")
+        os.makedirs(f"{t}/var/log/journal", exist_ok=True)  # with this folder the system log survives a restart
+        shutil.copy(LOG, f"{t}{LOG}")
+
+    def swap(self):
+        """With little memory a swap file catches what the compressed memory can't."""
+        memory = int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) * 1024
+        if memory > 5 * GIB or shutil.disk_usage(TARGET).free < 14 * GIB:
+            return
+        os.makedirs(f"{TARGET}/swap", exist_ok=True)
+        if self.plan.filesystem == "btrfs":
+            os.rmdir(f"{TARGET}/swap")
+            top = tempfile.mkdtemp(prefix="maxos-top-", dir="/run")
+            run("mount", "-t", "btrfs", "-o", "subvolid=5", self.root, top)
+            run("btrfs", "subvolume", "create", f"{top}/@swap")
+            run("btrfs", "filesystem", "mkswapfile", "--size", "2g", f"{top}/@swap/swapfile")
+            run("umount", top)
+            os.rmdir(top)
+            os.makedirs(f"{TARGET}/swap")
+            extra = f"UUID={self.uuid(self.root)}\t/swap\tbtrfs\tnoatime,subvol=@swap\t0 0\n"
+        else:
+            run("fallocate", "-l", "2G", f"{TARGET}/swap/swapfile")
+            os.chmod(f"{TARGET}/swap/swapfile", 0o600)
+            run("mkswap", f"{TARGET}/swap/swapfile")
+            extra = ""
+        write(f"{TARGET}/etc/fstab", read(f"{TARGET}/etc/fstab") + extra + "/swap/swapfile\tnone\tswap\tpri=1,nofail\t0 0\n")
+
+    def unmount(self):
+        run("sync")
+        for _ in range(5):
+            run("umount", "-R", TARGET, check=False)
+            if not os.path.ismount(TARGET):
+                break
+            time.sleep(1)
+        else:
+            run("umount", "-R", "-l", TARGET, check=False)
+        if self.mapper:
+            run("cryptsetup", "close", "maxos", check=False)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("disks", "explain", "run") or (sys.argv[1] != "disks" and len(sys.argv) != 3):
+        print(__doc__.strip())
+        return 0 if sys.argv[1:] in (["--help"], ["-h"], []) else 2
+    if os.geteuid():
+        os.execvp("pkexec", ["pkexec", os.path.realpath(__file__), *sys.argv[1:]])
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    os.umask(0o022)
+    try:
+        if sys.argv[1] == "disks":
+            tell(firmware=firmware(), disks=disks(), memory=int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) * 1024)
+            return 0
+        if sys.argv[1] == "run" and not os.path.isdir("/run/live"):
+            raise Problem("MaxOS can only be installed from its USB drive.")
+        wish = json.loads(sys.stdin.read() if sys.argv[2] == "-" else read(sys.argv[2]))
+        plan = Plan(wish)
+        if sys.argv[1] == "explain":
+            tell(**plan.explain())
+        else:
+            log(f"=== MaxOS installation, {firmware()}, plan: " + json.dumps({k: v for k, v in wish.items() if k not in ("encrypt", "user")}))
+            Installer(plan).go()
+    except (Problem, ValueError) as problem:
+        log(f"problem: {problem}")
+        tell(error=str(problem) if isinstance(problem, Problem) else "The plan can't be read.")
+        return 1
+    except Exception as problem:  # anything unexpected still has to reach the person
+        import traceback
+        log(traceback.format_exc())
+        tell(error=f"Something unexpected happened: {problem}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AppImage
+Comment=Runs an AppImage and offers to add it to the Start menu
+Exec=app open %f
+Icon=org.maxos.Store
+NoDisplay=true
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;

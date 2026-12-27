@@ -1,0 +1,5 @@
+[Unit]
+Description=MaxOS desktop
+BindsTo=graphical-session.target
+Wants=maxos-shell.service xdg-desktop-autostart.target
+Before=xdg-desktop-autostart.target

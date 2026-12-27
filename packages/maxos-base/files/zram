@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Swap space in compressed memory. Set up here instead of by systemd-zram-generator,
+# because that makes the whole start wait for the device (docs/TUNING.md).
+case ${1:-} in
+start)
+	modprobe zram
+	[ -e /sys/block/zram0/disksize ] || exit 1
+	if grep -q '^/dev/zram0 ' /proc/swaps; then exit 0; fi
+	size=$(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo)
+	if [ "$size" -gt 8388608 ]; then size=8388608; fi
+	echo zstd >/sys/block/zram0/comp_algorithm
+	echo "${size}K" >/sys/block/zram0/disksize
+	mkswap --quiet --label zram0 /dev/zram0
+	exec swapon --priority 100 /dev/zram0
+	;;
+stop)
+	swapoff /dev/zram0
+	echo 1 >/sys/block/zram0/reset
+	;;
+esac

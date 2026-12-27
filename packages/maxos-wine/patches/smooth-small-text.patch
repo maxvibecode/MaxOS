@@ -1,0 +1,83 @@
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -189,10 +189,6 @@
+ #define GET_BE_DWORD(x) RtlUlongByteSwap(x)
+ #endif
+ 
+-/* 'gasp' flags */
+-#define GASP_GRIDFIT 0x01
+-#define GASP_DOGRAY  0x02
+-
+ /* FT_Bitmap_Size gained 3 new elements between FreeType 2.1.4 and 2.1.5
+    So to let this compile on older versions of FreeType we'll define the
+    new structure here. */
+@@ -1927,50 +1923,6 @@
+     return *encs;
+ }
+ 
+-static BOOL get_gasp_flags( struct gdi_font *font, WORD *flags )
+-{
+-    FT_Face ft_face = get_ft_face( font );
+-    UINT size;
+-    WORD buf[16]; /* Enough for seven ranges before we need to alloc */
+-    WORD *alloced = NULL, *ptr = buf;
+-    WORD num_recs, version;
+-    BOOL ret = FALSE;
+-
+-    *flags = 0;
+-    size = freetype_get_font_data( font, MS_GASP_TAG,  0, NULL, 0 );
+-    if (size == GDI_ERROR) return FALSE;
+-    if (size < 4 * sizeof(WORD)) return FALSE;
+-    if (size > sizeof(buf))
+-    {
+-        ptr = alloced = malloc( size );
+-        if (!ptr) return FALSE;
+-    }
+-
+-    freetype_get_font_data( font, MS_GASP_TAG, 0, ptr, size );
+-
+-    version  = GET_BE_WORD( *ptr++ );
+-    num_recs = GET_BE_WORD( *ptr++ );
+-
+-    if (version > 1 || size < (num_recs * 2 + 2) * sizeof(WORD))
+-    {
+-        FIXME( "Unsupported gasp table: ver %d size %d recs %d\n", version, size, num_recs );
+-        goto done;
+-    }
+-
+-    while (num_recs--)
+-    {
+-        *flags = GET_BE_WORD( *(ptr + 1) );
+-        if (ft_face->size->metrics.y_ppem <= GET_BE_WORD( *ptr )) break;
+-        ptr += 2;
+-    }
+-    TRACE( "got flags %04x for ppem %d\n", *flags, ft_face->size->metrics.y_ppem );
+-    ret = TRUE;
+-
+-done:
+-    free( alloced );
+-    return ret;
+-}
+-
+ /*************************************************************
+  * fontconfig_enum_family_fallbacks
+  */
+@@ -2107,16 +2059,8 @@
+     case GGO_GRAY4_BITMAP:
+     case GGO_GRAY8_BITMAP:
+     case WINE_GGO_GRAY16_BITMAP:
+-        if ((!antialias_fakes || (!font->fake_bold && !font->fake_italic)) && is_hinting_enabled())
+-        {
+-            WORD gasp_flags;
+-            if (get_gasp_flags( font, &gasp_flags ) && !(gasp_flags & GASP_DOGRAY))
+-            {
+-                TRACE( "font %s %d aa disabled by GASP\n",
+-                       debugstr_w(font->lf.lfFaceName), font->lf.lfHeight );
+-                aa_flags = GGO_BITMAP;
+-            }
+-        }
++        /* MaxOS: small text stays smooth, even if the font's 'gasp' table asks for pixels */
++        break;
+     }
+     return aa_flags;
+ }

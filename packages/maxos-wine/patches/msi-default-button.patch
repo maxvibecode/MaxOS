@@ -1,0 +1,48 @@
+msi: the button that Enter presses follows the conditions of the dialog
+
+Setups made with WiX put "Install", "Repair", "Remove" and "Change" at the same place and choose
+between them with ControlCondition rows. Wine only moved the focus, also to hidden buttons, and
+Enter still pressed the button named in the Dialog table, which is the hidden "Repair". The files
+were copied, but the program was never registered and could not be removed.
+
+--- a/dlls/msi/dialog.c	2026-12-26 13:04:33.404790756 -0800
++++ b/dlls/msi/dialog.c	2026-12-26 13:04:33.405501161 -0800
+@@ -1454,6 +1454,12 @@
+     return r;
+ }
+ 
++static BOOL control_is_usable( const struct control *control )
++{
++    DWORD style = GetWindowLongW( control->hwnd, GWL_STYLE );
++    return (style & WS_VISIBLE) && !(style & WS_DISABLED);
++}
++
+ static UINT dialog_set_control_condition( MSIRECORD *rec, void *param )
+ {
+     msi_dialog *dialog = param;
+@@ -1480,7 +1486,16 @@
+         else if (!wcscmp( action, L"Enable" ))
+             EnableWindow(control->hwnd, TRUE);
+         else if (!wcscmp( action, L"Default" ))
+-            SetFocus(control->hwnd);
++        {
++            /* Dialogs with several purposes have a button for each of them at the same
++             * place. Only the one that is shown can be the default. */
++            if (control_is_usable( control ))
++            {
++                free( dialog->control_default );
++                dialog->control_default = wcsdup( name );
++                SetFocus(control->hwnd);
++            }
++        }
+         else
+             FIXME("Unhandled action %s\n", debugstr_w(action));
+     }
+@@ -3731,6 +3746,7 @@
+     {
+     case 1: /* enter */
+         control = dialog_find_control( dialog, dialog->control_default );
++        if (control && !control_is_usable( control )) control = NULL;
+         break;
+     case 2: /* escape */
+         control = dialog_find_control( dialog, dialog->control_cancel );

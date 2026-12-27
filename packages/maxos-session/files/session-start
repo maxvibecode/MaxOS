@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs when the window manager is ready.
+for name in WAYLAND_DISPLAY DISPLAY LABWC_PID XCURSOR_THEME XCURSOR_SIZE; do
+	eval "value=\${$name:-}"
+	if [ -n "$value" ]; then set -- "$@" "$name"; fi
+done
+for name in XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID XDG_DATA_DIRS PATH LANG LANGUAGE LC_TIME LC_NUMERIC \
+	LC_MONETARY LC_MEASUREMENT LC_PAPER QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_WAYLAND_DISABLE_WINDOWDECORATION MOZ_ENABLE_WAYLAND \
+	MOZ_DBUS_REMOTE ELECTRON_OZONE_PLATFORM_HINT GTK_USE_PORTAL _JAVA_AWT_WM_NONREPARENTING MAXOS_PROFILE \
+	POWERSHELL_TELEMETRY_OPTOUT POWERSHELL_UPDATECHECK DOTNET_CLI_TELEMETRY_OPTOUT; do
+	eval "value=\${$name:-}"
+	if [ -n "$value" ]; then set -- "$@" "$name"; fi
+done
+dbus-update-activation-environment --systemd "$@"
+# A desktop that ended badly a moment ago must not keep this one from starting
+systemctl --user reset-failed maxos-shell.service 2>/dev/null
+systemctl --user start --no-block maxos-session.target
+# The password opened the keyring at sign-in, but its program quits after two minutes unless it's told to stay,
+# and then nothing opens the keyring any more
+if [ -S "$XDG_RUNTIME_DIR/keyring/control" ]; then gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1 & fi
+if [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs" ]; then xdg-user-dirs-update; fi
+# Files and the windows for opening and saving show these folders at the side. People can change them there.
+places="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
+if [ ! -e "$places" ]; then
+	mkdir -p "${places%/*}"
+	for kind in DOCUMENTS DOWNLOAD PICTURES MUSIC VIDEOS; do
+		folder=$(xdg-user-dir "$kind")
+		if [ "$folder" != "$HOME" ]; then printf '%s\n' "$folder"; fi
+	done | perl -pe 's/([^A-Za-z0-9\/._~\n-])/sprintf("%%%02X", ord $1)/ge; s/^/file:\/\//' > "$places"
+fi
+# The tour opens once for every person, and every time in the live session
+mark="${XDG_CONFIG_HOME:-$HOME/.config}/maxos/welcomed"
+if [ ! -e "$mark" ]; then
+	mkdir -p "${mark%/*}"
+	: > "$mark"
+	systemd-run --user --quiet --collect --on-active=1500ms --timer-property=AccuracySec=50ms --unit=maxos-welcome maxos-welcome
+fi

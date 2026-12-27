@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes where the packages of MaxOS itself come from: update-sources [stable|testing] [--major N]
+
+The place is part of the package maxos-release, so an ordinary update can move it."""
+import json
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import CONFIG, read, settings, write
+
+SOURCE, PINS = "/etc/apt/sources.list.d/maxos.sources", "/etc/apt/preferences.d/70maxos"
+
+
+def put(path, text):
+    if read(path) != text:
+        write(path, text)
+
+
+def main():
+    words = sys.argv[1:]
+    about = json.loads(read("/usr/share/maxos/repository.json") or "{}")
+    major = int(words[words.index("--major") + 1]) if "--major" in words else about.get("major", 1)
+    channel = next((w for w in words if w in ("stable", "testing")), settings(CONFIG + "/update.conf").get("Channel", "stable"))
+    if not about.get("address"):
+        if os.path.exists(SOURCE):
+            os.remove(SOURCE)
+        return
+    put(SOURCE, f"# MaxOS itself. Written by /usr/lib/maxos/update-sources\nTypes: deb\nURIs: {about['address']}\nSuites: {about[channel]}\nSigned-By: /usr/share/keyrings/maxos.gpg\n")
+    # Versions of MaxOS end in +maxosMAJOR.BUILD. The next major one only comes when everything
+    # around it changes as well (update-work major).
+    others = "|".join(rf"\+maxos{n}\." for n in range(1, major + 4) if n != major)
+    put(PINS, f"Explanation: Packages for other major versions of MaxOS\nPackage: maxos-*\nPin: version /({others})/\nPin-Priority: -1\n")
+
+
+main()

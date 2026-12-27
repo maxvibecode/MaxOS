@@ -1,0 +1,94 @@
+Windows Registry Editor Version 5.00
+
+; MaxOS shows its own message when a program crashes
+[HKEY_CURRENT_USER\Software\Wine\WineDbg]
+"ShowCrashDialog"=dword:00000000
+
+; "native" is DXVK or VKD3D-Proton when MaxOS has put it into system32, otherwise Wine's own
+[HKEY_CURRENT_USER\Software\Wine\DllOverrides]
+"d3d8"="native,builtin"
+"d3d9"="native,builtin"
+"d3d10core"="native,builtin"
+"d3d11"="native,builtin"
+"dxgi"="native,builtin"
+"d3d12"="native,builtin"
+"d3d12core"="native,builtin"
+"winemenubuilder.exe"=""
+
+; Fonts Windows programs ask for, and the free ones with the same widths
+[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]
+"Arial"="Liberation Sans"
+"Helvetica"="Liberation Sans"
+"Arial Unicode MS"="Noto Sans"
+"Times New Roman"="Liberation Serif"
+"Times"="Liberation Serif"
+"Courier New"="Liberation Mono"
+"Calibri"="Carlito"
+"Cambria"="Caladea"
+"Georgia"="Noto Serif"
+"Consolas"="JetBrains Mono"
+"Lucida Console"="JetBrains Mono"
+"Lucida Sans Unicode"="Noto Sans"
+"Segoe UI"="Noto Sans"
+"Segoe UI Light"="Inter Light"
+"Segoe UI Semibold"="Inter SemiBold"
+"Segoe UI Semilight"="Inter Light"
+"Segoe UI Black"="Inter Black"
+"Segoe UI Variable"="Noto Sans"
+"Segoe UI Emoji"="Noto Color Emoji"
+"Segoe UI Symbol"="Noto Sans Symbols2"
+"Cambria Math"="Noto Sans Math"
+"Cascadia Code"="JetBrains Mono"
+"Cascadia Mono"="JetBrains Mono"
+"Bahnschrift"="Inter"
+"Palatino Linotype"="P052"
+"Book Antiqua"="P052"
+"Century Gothic"="URW Gothic"
+"Bookman Old Style"="URW Bookman"
+"Century Schoolbook"="C059"
+"Trebuchet MS"="Noto Sans"
+"Verdana"="Noto Sans"
+"Candara"="Noto Sans"
+"Corbel"="Noto Sans"
+"Comic Sans MS"="Noto Sans"
+"MS Gothic"="Noto Sans CJK JP"
+"MS PGothic"="Noto Sans CJK JP"
+"MS UI Gothic"="Noto Sans CJK JP"
+"Meiryo"="Noto Sans CJK JP"
+"Yu Gothic"="Noto Sans CJK JP"
+"Yu Gothic UI"="Noto Sans CJK JP"
+"SimSun"="Noto Sans CJK SC"
+"NSimSun"="Noto Sans CJK SC"
+"SimHei"="Noto Sans CJK SC"
+"Microsoft YaHei"="Noto Sans CJK SC"
+"Microsoft YaHei UI"="Noto Sans CJK SC"
+"MingLiU"="Noto Sans CJK TC"
+"PMingLiU"="Noto Sans CJK TC"
+"Microsoft JhengHei"="Noto Sans CJK TC"
+"Gulim"="Noto Sans CJK KR"
+"Dotum"="Noto Sans CJK KR"
+"Batang"="Noto Sans CJK KR"
+"Malgun Gothic"="Noto Sans CJK KR"
+
+; Smooth letters without colored edges, like in the rest of MaxOS
+[HKEY_CURRENT_USER\Control Panel\Desktop]
+"FontSmoothing"="2"
+"FontSmoothingType"=dword:00000001
+"FontSmoothingGamma"=dword:00000578
+"FontSmoothingOrientation"=dword:00000001
+
+; Calm title bars for programs that draw their own. The accent color and dark mode come from the theme of
+; MaxOS (~/.config/maxos/windows.reg)
+[HKEY_CURRENT_USER\Control Panel\Colors]
+"ActiveTitle"="233 236 243"
+"GradientActiveTitle"="233 236 243"
+"InactiveTitle"="243 244 247"
+"GradientInactiveTitle"="243 244 247"
+"TitleText"="0 0 0"
+"InactiveTitleText"="110 112 120"
+"ActiveBorder"="200 203 212"
+"InactiveBorder"="220 222 228"
+
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize]
+"AppsUseLightTheme"=dword:00000000
+"SystemUsesLightTheme"=dword:00000000

@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests tools/pipeline.py and tools/publish.py: a small MaxOS is built, published, changed, held
+back and promoted, with the real build scripts and an imitation of GitHub (fake_github.py). It
+takes less than a minute and needs root, as every build does. tests/update.py tests what
+computers make of it."""
+import argparse
+import contextlib
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.dirname(HERE)
+PORT = 8190
+bad = []
+
+
+def check(what, good, detail=""):
+    print(("ok   " if good else "FAIL ") + what + (f": {str(detail)[:500]}" if detail and not good else ""), flush=True)
+    if not good:
+        bad.append(what)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def small_source(folder):
+    """The real scripts with the real package maxos-release and two tiny ones"""
+    for name in ("build", "tools", "release", "image", "packages/maxos-release", ".github"):
+        shutil.copytree(f"{SOURCE}/{name}", f"{folder}/{name}")
+    write(folder + "/VERSION", "1.0.0\n")
+    for name, source in (("maxos-one", ""), ("maxos-two", "# sources: dxvk\n")):
+        write(f"{folder}/packages/{name}/package.sh", f'{source}Section=admin\nArchitecture=all\nDepends=""\nDescription="A test\n It only has one file."\n\nbuild() {{ :; }}\ninstall_files() {{ install -Dm644 file "$DEST/usr/share/{name}/file"; }}\n')
+        write(f"{folder}/packages/{name}/file", "first\n")
+    for name in ("news", "holds", "next"):
+        write(f"{folder}/release/{name}.json", "{}\n")
+
+
+def main():
+    folder = tempfile.mkdtemp(prefix="maxos-pipeline-")
+    source, hub, work = folder + "/source", folder + "/hub", folder + "/repo"
+    os.makedirs(hub)
+    small_source(source)
+    env = {**os.environ, "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "GNUPGHOME": folder + "/key"}
+    os.makedirs(env["GNUPGHOME"], 0o700)
+    subprocess.run(["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-generate-key", "MaxOS tests <tests@maxos.invalid>", "ed25519", "sign", "never"], check=True, env=env)
+    secret = subprocess.run(["gpg", "--armor", "--export-secret-keys"], check=True, env=env, capture_output=True, text=True).stdout
+    with open(source + "/release/maxos.gpg", "wb") as f:
+        f.write(subprocess.run(["gpg", "--export"], check=True, env=env, capture_output=True).stdout)
+    here = f"http://127.0.0.1:{PORT}"
+    output = folder + "/output"
+    os.environ.update(PATH=env["PATH"], GITHUB_REPOSITORY="maker/maxos", GITHUB_API_URL=here, GITHUB_SERVER_URL=here, GITHUB_TOKEN="x", MAXOS_SIGNING_KEY=secret, MAXOS_REPO=work, MAXOS_RELEASE=source + "/release", GITHUB_OUTPUT=output)
+    server = subprocess.Popen([sys.executable, HERE + "/fake_github.py", hub, str(PORT)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", PORT), 1):
+            break
+        time.sleep(0.05)
+    sys.path.insert(0, source + "/tools")
+    import pipeline
+    import publish
+    import upstream
+    newer = []
+    upstream.look = lambda days=5: (newer, [{"name": "labwc", "old": "0.20.3", "new": "0.21.0"}], [])
+
+    def bring(changes):
+        path = source + "/build/sources.list"
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        write(path, re.sub(r"(?m)^(dxvk\s.*)$", lambda m: m[1].replace(changes[0]["old"], changes[0]["new"]), text))
+    upstream.write = bring
+
+    def run(*words):
+        """One step, and what it tells the next ones"""
+        write(output, "")
+        sys.argv = ["pipeline.py", *words]
+        code = 0
+        try:
+            pipeline.main()
+        except SystemExit as stop:
+            code = stop.code
+        with open(output, encoding="utf-8") as f:
+            return {**dict(line.rstrip("\n").split("=", 1) for line in f), "code": code}
+
+    def build(number):
+        os.environ["MAXOS_BUILD"] = number
+        shutil.rmtree(work, ignore_errors=True)  # GitHub's machines are always new
+        run("reuse")
+        before = {os.path.basename(f) for f in glob.glob(work + "/*.deb")}
+        subprocess.run(["bash", source + "/build/mkpkg.sh"], check=True, stdout=subprocess.DEVNULL)
+        os.environ.pop("MAXOS_BUILD")
+        return before
+
+    def offered(channel):
+        return {name: entry for (name, _), entry in publish.published(channel)[1].items()}
+
+    def page(path):
+        with urllib.request.urlopen(f"{here}/maker/maxos/releases/{path}") as answer:
+            return answer.read()
+
+    try:
+        # The first version of all
+        told = run("look", "--build", "20270101.1")
+        check("An empty repository gets the version of the source", told.get("build") == "yes" and told.get("version") == "1.0.0" and told.get("iso") == "yes", told)
+        check("A new series of the window manager becomes an issue", [i["title"] for i in publish.ask("GET", "/issues")] == ["labwc 0.21.0 needs the changes of MaxOS"])
+        build("20270101.1")
+        write(folder + "/MaxOS-1.0.0-amd64.iso", "This is an ISO\n" * 1000)
+        write(folder + "/MaxOS-USB-Maker.exe", "a program\n")
+        write(folder + "/measured.json", "{}\n")
+        run("publish", work, "--build", "20270101.1", "--iso", folder + "/MaxOS-1.0.0-amd64.iso", "--extra", folder + "/MaxOS-USB-Maker.exe", folder + "/measured.json")
+        first = offered("stable")
+        check("The first version goes to everybody at once", set(first) == {"maxos-release", "maxos-one", "maxos-two"} and first["maxos-one"]["Version"] == "1.0.0+maxos1.20270101.1", first)
+        iso = json.loads(page("latest/download/latest.json"))
+        check("The USB Maker finds the ISO", page(iso["file"].split("/releases/")[1]) == ("This is an ISO\n" * 1000).encode() and iso["version"] == "1.0.0" and iso["size"] == 15000, iso)
+        # Nothing happens when nothing changed
+        told = run("look", "--build", "20270102.1")
+        check("Without a change nothing is built", told.get("build") == "no", told)
+        check("The same issue is not opened twice", len(publish.ask("GET", "/issues")) == 1)
+        # One package changes
+        write(source + "/packages/maxos-one/file", "second\n")
+        told = run("look", "--build", "20270103.1")
+        check("A change makes the next version", told.get("build") == "yes" and told.get("version") == "1.0.1" and told.get("iso") == "no", told)
+        taken = build("20270103.1")
+        check("What did not change is taken from the last release", taken == {"maxos-two_1.0.0+maxos1.20270101.1_all.deb"}, taken)
+        run("publish", work, "--build", "20270103.1", "--extra", folder + "/MaxOS-USB-Maker.exe")
+        stable, testing = offered("stable"), offered("testing")
+        check("The testing channel has it, and everybody else keeps the old one", testing["maxos-one"]["Version"].endswith("20270103.1") and stable["maxos-one"]["Version"].endswith("20270101.1"))
+        check("Unchanged packages are not published again", testing["maxos-two"] == first["maxos-two"])
+        told = run("look", "--build", "20270104.1")
+        check("What is only in the testing channel is not built again", told.get("build") == "no", told)
+        run("promote")
+        check("It stays there for three days", offered("stable") == stable)
+        run("promote", "--days", "0")
+        check("Then it goes to everybody", offered("stable") == testing)
+        check("The page of the version still has the ISO's address and the USB Maker", json.loads(page("latest/download/latest.json")) == iso and page("latest/download/MaxOS-USB-Maker.exe") == b"a program\n" and page("latest/download/measured.json") == b"{}\n")
+        # Something newer from others
+        newer.append({"name": "dxvk", "old": "3.2.1", "new": "3.2.2"})
+        told = run("look", "--build", "20270110.1")
+        newer.clear()
+        with open(source + "/release/news.json", encoding="utf-8") as f:
+            news = json.load(f)
+        check("A newer DXVK makes the next version, and people can read it", told.get("version") == "1.0.2" and news["notes"] == ["Games with DirectX 8 to 11 run with DXVK 3.2.2"], (told, news))
+        # Better or worse?
+        result = {"machine": "A", "profiles": {n: {"memory": {"used": m}, "start": "Startup finished in 1.9s (kernel) + 2.3s (userspace) = 4.200s", "disk used": 2300, "processes": 30} for n, m in (("lite", 330), ("full", 420))}}
+        write(folder + "/old.json", json.dumps(result))
+        better = json.loads(json.dumps(result))
+        better["profiles"]["full"]["memory"]["used"] = 409
+        write(folder + "/new.json", json.dumps(better))
+        code = run("compare", folder + "/old.json", folder + "/new.json")["code"]
+        with open(source + "/release/news.json", encoding="utf-8") as f:
+            news = json.load(f)
+        check("What got better is written down", not code and news["performance"] == [{"what": "Memory at rest", "before": "420 MB", "after": "409 MB"}], news)
+        better["profiles"]["full"].update(memory={"used": 470}, start="Startup finished in 1.9s (kernel) + 1min 32.3s (userspace) = 1min 34.200s")
+        write(folder + "/new.json", json.dumps(better))
+        check("A clear step back is refused", run("compare", folder + "/old.json", folder + "/new.json")["code"] == 1)
+        better["profiles"]["full"].update(memory={"used": 421}, start="Startup finished in 1.9s (kernel) + 4.3s (userspace) = 6.300s")
+        better["machine"] = "B"
+        write(folder + "/new.json", json.dumps(better))
+        check("A slower test machine is no step back", run("compare", folder + "/old.json", folder + "/new.json")["code"] == 0)
+        better["machine"] = "A"
+        write(folder + "/new.json", json.dumps(better))
+        check("The same machine starting 2 s later is one", run("compare", folder + "/old.json", folder + "/new.json")["code"] == 1)
+        build("20270110.1")
+        run("publish", work, "--build", "20270110.1")
+        # Debian offers something broken
+        write(folder + "/hold.json", json.dumps({"skip": {"src:linux": {"from": "7.4.1-1", "until": "2027-01-20"}}}))
+        run("hold", folder + "/hold.json", "--build", "20270111.1")
+        now = {c: offered(c) for c in ("stable", "testing")}
+        rules = {c: json.loads(e["maxos-release"]["MaxOS-News"])["hold"] for c, e in now.items()}
+        check("Everybody is told to skip it, in both channels", all(list(r) == ["src:linux"] and r["src:linux"]["from"] == "7.4.1-1" for r in rules.values()), rules)
+        check("Only the package with that rule is new", now["stable"]["maxos-one"] == testing["maxos-one"] and now["stable"]["maxos-release"]["Version"] == "1.0.1+maxos1.20270111.1" and now["testing"]["maxos-release"]["Version"] == "1.0.2+maxos1.20270111.1", {c: e["maxos-release"]["Version"] for c, e in now.items()})
+        write(folder + "/release.deb", "")
+        with open(folder + "/release.deb", "wb") as f:
+            f.write(page(now["stable"]["maxos-release"]["Filename"]))
+        inside = subprocess.run(["sh", "-c", f"dpkg-deb --fsys-tarfile {folder}/release.deb | tar -xO ./usr/lib/os-release; dpkg-deb -c {folder}/release.deb"], capture_output=True, text=True, check=True).stdout
+        check("That package is complete", 'BUILD_ID="20270111.1"' in inside and "maxos.gpg" in inside and "root/root" in inside, inside)
+        size = len(glob.glob(hub + "/assets/*")) if os.path.isdir(hub + "/assets") else 0
+        run("hold", folder + "/hold.json", "--build", "20270112.1")
+        check("The same rule is not published twice", offered("stable") == now["stable"] and (not size or size == len(glob.glob(hub + "/assets/*"))))
+        told = run("look", "--build", "20270113.1")
+        check("After that nothing is built either", told.get("build") == "no", told)
+        # Somebody else can't publish
+        other = {**env, "GNUPGHOME": folder + "/other"}
+        os.makedirs(other["GNUPGHOME"], 0o700)
+        subprocess.run(["gpg", "--batch", "--quiet", "--passphrase", "", "--quick-generate-key", "Somebody <x@maxos.invalid>", "ed25519", "sign", "never"], check=True, env=other)
+        os.environ["MAXOS_SIGNING_KEY"] = subprocess.run(["gpg", "--armor", "--export-secret-keys"], check=True, env=other, capture_output=True, text=True).stdout
+        write(source + "/packages/maxos-one/file", "third\n")
+        run("look", "--build", "20270114.1")
+        build("20270114.1")
+        code = run("publish", work, "--build", "20270114.1")["code"]
+        check("Another key is refused, and nothing changes", "does not belong" in str(code) and offered("testing") == now["testing"], code)
+        run("alive")
+    finally:
+        server.kill()
+        for home in ("key", "other"):
+            subprocess.run(["gpgconf", "--kill", "all"], env={**env, "GNUPGHOME": f"{folder}/{home}"}, check=False)
+        shutil.rmtree(folder, ignore_errors=True)
+    print(f"\n{'FAILED: ' + '; '.join(bad) if bad else 'All passed'}")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    main()

@@ -1,0 +1,1024 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Keeps MaxOS up to date. It does so by itself; these commands are for people who want to look or decide:
+
+  maxos-update                    what is new and what is going on
+  maxos-update now                look for updates right away and get them ready
+  maxos-update again              the same, with those that were left out after a failure
+  maxos-update history            what was installed, and when
+  maxos-update install NAME...    put single packages into the running system at once
+  maxos-update undo               go back to the system before the last update
+  maxos-update pause DAYS         no updates for that long;  maxos-update resume
+  maxos-update set NAME VALUE     change a setting;  maxos-update settings  shows them
+
+An update never touches the running system. It is installed into a copy that shares all
+unchanged files with it, while people go on working. The next start puts the copy in place
+(update-switch) and keeps the system before it as a restore point. When the new one doesn't reach
+the desktop, the boot menu goes back by itself. So neither a power cut nor a full disk nor a
+broken package leaves a computer that can't be used.
+
+    look  ->  download  ->  prepare the copy  ->  ready  ->  (restart)  ->  on trial  ->  done
+"""
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_apt
+from maxos_system import CONFIG, boot_menu, fail, is_live, now, ok, people, read, root_device, run, set_value, settings, show, top, write
+
+ROOM = "/var/lib/maxos/updates"  # a subvolume of its own: what happened stays known when the system is exchanged
+PACKAGES = ROOM + "/packages"
+NEXT, TRIAL = "/boot/next", "/boot/trial.json"
+MARK = "var/lib/maxos/update/this"
+WORK = "/usr/lib/maxos/update-work"
+UNIT = "maxos-update-work"
+RELEASE = "/usr/share/maxos/release.json"
+NEWS = "/run/maxos/update"  # what the desktop watches. It only changes when people should notice something.
+INSIDE = "/var/cache/apt/archives"  # where the copy sees PACKAGES
+CHANGED = "/run/maxos/packages-changed"
+CHOICES = {"Automatic": ("all", "security", "off"), "Channel": ("stable", "testing"), "Restart": ("free", "night", "never"), "Metered": ("no", "yes"), "Drivers": ("yes", "no"), "Firmware": ("yes", "no"),
+           "Apps": ("yes", "no"), "Major": ("yes", "no"), "Hours": None}
+DAY = 86400
+
+
+class Problem(Exception):
+    def __init__(self, text, suspect=""):
+        super().__init__(text)
+        self.suspect = suspect  # the group of packages that seems to be the reason
+
+
+class Again(Exception):
+    """Something changed while the update was being prepared"""
+
+
+class Busy(Exception):
+    """Another run is at it"""
+
+
+# ---------------------------------------------------------------- What is known
+
+def load(path, otherwise):
+    try:
+        return json.loads(read(path))
+    except ValueError:
+        return otherwise
+
+
+def state():
+    """What the last run wrote down. Whatever is in there, or missing, must not stop the next one."""
+    known = load(ROOM + "/state.json", {})
+    known = known if isinstance(known, dict) else {}
+    return {"part": 0, **known, "stage": known["stage"] if known.get("stage") in STAGES else "idle"}
+
+
+last_told = 0.0
+ALOUD = False  # whether somebody waits for this run and wants to see how far it is
+
+
+@contextlib.contextmanager
+def alone_with(name):
+    """For a moment: apps are updated beside everything else, and both write down what they do"""
+    os.makedirs(NEWS, exist_ok=True)
+    with open(f"{NEWS}/{name}.lock", "w", encoding="ascii") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def tell(**news):
+    """Writes down what is going on, for Settings and for the next run."""
+    global last_told
+    if set(news) <= {"part", "text", "speed"} and time.monotonic() - last_told < 0.7:
+        return
+    last_told = time.monotonic()
+    os.makedirs(ROOM, exist_ok=True)
+    with alone_with("state"):
+        s = {**state(), **news}
+        write(ROOM + "/state.json", json.dumps(s, ensure_ascii=False))
+        announce(s)
+
+
+def announce(s):
+    """Tells the desktop, which would otherwise wake up for every step of a download"""
+    for_people = json.dumps({"ready": os.path.exists(NEXT + "/info.json"), "news": s.get("news") or {}})
+    if read(NEWS + "/news.json") != for_people:
+        write(NEWS + "/news.json", for_people)
+
+
+def config():
+    return {"Automatic": "all", "Channel": "stable", "Restart": "free", "Hours": "", "Metered": "no", "Drivers": "yes", "Firmware": "yes", "Apps": "yes", "Major": "yes", "Paused": "0", **settings(CONFIG + "/update.conf")}
+
+
+def history():
+    known = load(ROOM + "/history.json", [])
+    return [e for e in known if isinstance(e, dict) and e.get("result")] if isinstance(known, list) else []
+
+
+def remember(entry):
+    with alone_with("history"):
+        write(ROOM + "/history.json", json.dumps([entry, *history()][:200], ensure_ascii=False))
+
+
+def key(plan):
+    """The same updates have the same name, however often they are looked up."""
+    words = sorted(f"{p['name']}={p['new']}" for p in plan.get("packages", [])) + plan.get("drivers", []) + ([str(plan["next"]["major"])] if plan.get("next") else [])
+    return hashlib.sha256("\n".join(words).encode()).hexdigest()[:16]
+
+
+def boot_words():
+    return dict(w.removeprefix("maxos.").split("=", 1) for w in read("/proc/cmdline").split() if w.startswith("maxos.") and "=" in w)
+
+
+@contextlib.contextmanager
+def only_one(wait=False, what="update"):
+    os.makedirs("/run/maxos", exist_ok=True)
+    with open(f"/run/maxos/{what}.lock", "w", encoding="ascii") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError as error:
+            raise Busy from error
+        yield
+
+
+# ---------------------------------------------------------------- When it would disturb
+
+def playing():
+    """The desktop notes when a game is in front (games.cpp)."""
+    for path in glob.glob("/run/user/*/maxos-playing"):
+        if os.path.exists(f"/proc/{read(path).strip() or 'nobody'}"):
+            return True
+    return False
+
+
+def metered():
+    return run("busctl", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Metered", check=False).split()[-1:] in (["1"], ["3"])
+
+
+def battery():
+    """How full it is while nothing charges it; 100 when plugged in"""
+    level, plugged = 100, False
+    for folder in glob.glob("/sys/class/power_supply/*"):
+        kind = read(folder + "/type").strip()
+        if kind == "Battery" and read(folder + "/scope").strip() != "Device":
+            level = min(level, int(read(folder + "/capacity").strip() or 100))
+        elif kind in ("Mains", "USB") and read(folder + "/online").strip() == "1":
+            plugged = True
+    return 100 if plugged else level
+
+
+def allowed_hour(hours):
+    """ "22-6" is the night, nothing is always."""
+    found = re.fullmatch(r"(\d{1,2})-(\d{1,2})", hours)
+    if not found:
+        return True
+    a, b, h = int(found[1]) % 24, int(found[2]) % 24, time.localtime().tm_hour
+    return a <= h < b if a < b else h >= a or h < b
+
+
+def hindrance(step, by_hand):
+    """Why this is a bad moment, or nothing"""
+    c = config()
+    if step == "install" and battery() < 15:
+        return "battery"
+    if by_hand:
+        return ""
+    if int(c["Paused"] or 0) > now():
+        return "paused"
+    if playing():
+        return "game"
+    if step != "look":
+        if c["Metered"] != "yes" and metered():
+            return "metered"
+        if battery() < 40:
+            return "battery"
+        if not allowed_hour(c["Hours"]):
+            return "hours"
+    return ""
+
+
+# ---------------------------------------------------------------- Heavy steps
+
+def log_file():
+    os.makedirs(ROOM + "/logs", exist_ok=True)
+    return open(f"{ROOM}/logs/{state().get('id') or 'looking'}.log", "a", encoding="utf-8")
+
+
+def watch_out(done, by_hand, unit):
+    """The work stands still while somebody plays, and ends when the connection starts to cost money."""
+    asleep = False
+    while not done.wait(4):
+        busy = not by_hand and playing()
+        if busy != asleep:
+            asleep = busy
+            ok("systemctl", "freeze" if busy else "thaw", unit + ".service")
+            tell(waiting="game" if busy else "", at=now())
+    if asleep:
+        ok("systemctl", "thaw", unit + ".service")
+
+
+def work(words, stdin=None, start=0.0, end=1.0, by_hand=False, unit=UNIT):
+    """Runs one step in a unit of its own, which gets what nobody else wants. Gives back its last line."""
+    command = ["systemd-run", "--quiet", "--collect", "--pipe", f"--unit={unit}", "--description=MaxOS update", "-p", "OOMScoreAdjust=500", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=5", "-p", "IOSchedulingClass=idle",
+               "-p", "Nice=5" if by_hand else "Nice=19", "-p", "CPUWeight=50" if by_hand else "CPUWeight=idle", "--", *words]
+    result, done = {}, threading.Event()
+    guard = threading.Thread(target=watch_out, args=(done, by_hand, unit), daemon=True)
+    guard.start()
+    try:
+        with log_file() as log:
+            log.write(f"\n== {time.strftime('%Y-%m-%d %H:%M:%S')}  {' '.join(words)}\n")
+            log.flush()
+            begin = log.tell()
+            process = subprocess.Popen(command, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, errors="replace")
+            if stdin is not None:
+                process.stdin.write(stdin)
+                process.stdin.close()
+            for line in process.stdout:
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    log.write(line)
+                    continue
+                if "part" in said:
+                    if ALOUD:
+                        show({"part": round(start + (end - start) * said["part"], 4), "text": said.get("text", "")})
+                    tell(part=round(start + (end - start) * said["part"], 4), text=said.get("text", ""), **({"speed": said["speed"]} if "speed" in said else {}))
+                else:
+                    result = said
+            code = process.wait()
+        if code:
+            said = [line for line in read(log.name)[begin:].splitlines() if line.strip() and not line.startswith(("(Reading", "Setting up", "Unpacking", "Preparing", "=="))]
+            raise Problem(result.get("problem") or (said[-1] if said else "The update stopped."), result.get("suspect", ""))
+    finally:
+        done.set()
+        guard.join(6)
+    return result
+
+
+def inside(*words, **options):
+    """Runs a step in the copy (update-inside)."""
+    return work(["/usr/lib/maxos/update-inside", root_device(), NEXT, PACKAGES, *words], **options)
+
+
+# ---------------------------------------------------------------- Look
+
+def look(by_hand):
+    tell(stage="looking", part=0, text="Looking for updates", waiting="", problem="", tried=now(), id="")
+    result = work([WORK, "refresh"], by_hand=by_hand)
+    if not result.get("reached"):
+        tell(stage="idle", waiting="offline")
+        return False
+    tell(checked=now(), line=max(result.get("speed", 0), state().get("line", 0) // 2), unreached=(bad := result.get("bad", [])), soon=now() + 3 * 3600 if bad else 0)
+    return True
+
+
+def older_cards():
+    """The version of NVIDIA's driver for older cards that this MaxOS knows. It is in no archive that apt looks at."""
+    found = re.search(r"nvidia-driver-libs_([^_]+)_", read("/usr/share/maxos/nvidia-580.list"))
+    return found[1] if found else ""
+
+
+def attempted(driver):
+    """How a driver is called in the list of those that failed here: each version gets its chance"""
+    return f"{driver} {older_cards()}" if driver == "nvidia-580" else driver
+
+
+def driver_wanted(s):
+    """A driver that makes this computer better and needs nobody at the keyboard. With Secure
+    Boot on, a person has to allow it at the next start, so there it stays an offer."""
+    if config()["Drivers"] != "yes" or not os.path.exists("/usr/bin/maxos-drivers"):
+        return ""
+    there, refused = run("dpkg-query", "-W", "-f", "${Version}", "nvidia-driver-libs", check=False), s.get("refused_drivers", [])
+    if there.startswith("580.") and there != older_cards() and older_cards() and attempted("nvidia-580") not in refused:
+        return "nvidia-580"
+    try:
+        facts = json.loads(run("maxos-drivers", "--json", check=False) or "{}")
+    except ValueError:
+        return ""
+    for device in facts.get("devices", []):
+        offer = device.get("offer")
+        if offer and attempted(offer) not in refused and not facts["computer"].get("secure_boot"):
+            return offer
+    return ""
+
+
+def buildable(plan):
+    """A driver is built for a kernel. Without what fits the one that is there it would bring a newer one
+    with it, and that may be one that did not work here or that nobody asked for."""
+    if any(p["name"].startswith("linux-image-") for p in plan["packages"]):
+        return True
+    with contextlib.suppress(ValueError):
+        return json.loads(run("/usr/lib/maxos/drivers-admin", "fits", check=False) or "{}").get("fits", True)
+    return True
+
+
+# ---------------------------------------------------------------- Prepare
+
+def drop(folder, name):
+    if os.path.isdir(f"{folder}/{name}"):
+        run("btrfs", "subvolume", "delete", f"{folder}/{name}")
+
+
+def mark(folder, name):
+    return load(f"{folder}/{name}/{MARK}", {}).get("id")
+
+
+def throw_away():
+    """Takes back a prepared update, or what an interrupted run left."""
+    if os.path.exists(NEXT + "/info.json"):
+        os.remove(NEXT + "/info.json")
+        boot_menu()
+    shutil.rmtree(NEXT, ignore_errors=True)
+    if not root_device():
+        return
+    with top() as t:
+        for name in ("@next", "@now", "@failed"):
+            drop(t, name)
+    if point := state().get("point"):
+        tell(point="")
+        run("maxos-restore", "delete", point, check=False)
+
+
+def room_for(plan):
+    """Whether everything fits. Old restore points go before an update doesn't."""
+    need = plan["download"] + sum(max(0, p["takes"]) for p in plan["packages"]) + (700 << 20)
+    kernels = sum(os.path.getsize(f) for f in glob.glob("/boot/vmlinuz-*") + glob.glob("/boot/initrd.img-*"))
+    for _ in range(8):
+        disk, boot = shutil.disk_usage("/").free, shutil.disk_usage("/boot").free
+        if disk > need and boot > max(kernels, 90 << 20) + (40 << 20):
+            return ""
+        import maxos_restore
+        old = [p for p in maxos_restore.points() if p["kind"] != "manual"]
+        if not old:
+            break
+        maxos_restore.delete(old[-1]["id"])
+        run("btrfs", "filesystem", "sync", "/")
+        time.sleep(2)
+    return f"There is not enough free space for updates. {max(1, (need - disk) >> 20) if disk < need else 100} MB more are needed."
+
+
+def prepare(plan, by_hand):
+    """Everything from the restore point to an update that only waits for a restart"""
+    name = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    tell(stage="preparing", id=name, part=0, text="Getting the update ready", plan=plan, waiting="", problem="")
+    if short := room_for(plan):
+        raise Problem(short, "space")
+    throw_away()
+    point = run("maxos-restore", "create", "Before the update", "--kind", "update", "--no-menu").split()[-1]
+    tell(point=point)
+    with top() as t:
+        run("btrfs", "subvolume", "snapshot", f"{t}/@points/{point}", f"{t}/@next")
+    # The copy gets a /boot of its own: links to what is there, so nothing it does changes the real one
+    os.makedirs(NEXT)
+    for file in os.listdir("/boot"):
+        if os.path.isfile(f"/boot/{file}") and not file.endswith((".json", ".new")):
+            os.link(f"/boot/{file}", f"{NEXT}/{file}")
+    if plan.get("next"):
+        plan = next_version(plan, by_hand)
+    write(PACKAGES + "/plan.json", json.dumps(plan))
+    if plan["packages"] or plan["gone"]:
+        inside(WORK, "install", INSIDE + "/plan.json", start=0.05, end=0.65, by_hand=by_hand)
+    for driver in plan.get("drivers", []):
+        try:
+            inside("/usr/lib/maxos/drivers-admin", "install", driver, start=0.65, end=0.8, by_hand=by_hand)
+        except Problem as error:
+            raise Problem(str(error), "driver") from error
+    kernel = checked(by_hand)
+    with top() as t:
+        if read(f"{t}/@points/{point}/var/lib/dpkg/status") != read("/var/lib/dpkg/status") or os.path.exists(CHANGED):
+            raise Again
+        os.makedirs(os.path.dirname(f"{t}/@next/{MARK}"), exist_ok=True)
+        write(f"{t}/@next/{MARK}", json.dumps({"id": name, "point": point}))
+        run("btrfs", "filesystem", "sync", t)
+    os.sync()
+    write(ROOM + "/ready.json", json.dumps(plan))  # the state may talk about newer ones before the restart
+    write(NEXT + "/info.json", json.dumps({"id": name, "point": point, "kernel": kernel}))
+    if not boot_menu():
+        raise Problem("The boot menu could not be written.")
+    os.sync()
+    tell(stage="ready", part=1, text="", ready=now(), kernel=kernel)
+
+
+def checked(by_hand):
+    """Lets the copy show that it works. What doesn't work in the running system either doesn't count."""
+    try:
+        return inside(WORK, "check", start=0.8, end=0.9, by_hand=by_hand)["kernel"]
+    except Problem:
+        known = work([WORK, "check", "here"], start=0.9, end=0.93, by_hand=by_hand).get("found")
+        if not known:
+            raise
+        write(PACKAGES + "/known.json", json.dumps(known))
+        return inside(WORK, "check", INSIDE + "/known.json", start=0.93, end=0.97, by_hand=by_hand)["kernel"]
+
+
+def next_version(plan, by_hand):
+    """The copy moves to the next major version. Only there: the running system keeps its sources."""
+    write(PACKAGES + "/next.json", json.dumps(plan["next"]))
+    inside(WORK, "major", INSIDE + "/next.json", start=0, end=0.02, by_hand=by_hand)
+    big = {**inside(WORK, "plan", "major", stdin="{}", by_hand=by_hand), "next": plan["next"], "drivers": plan["drivers"]}
+    if short := room_for(big):
+        raise Problem(short, "space")
+    write(PACKAGES + "/plan.json", json.dumps(big))
+    tell(stage="downloading", plan=big, bytes=big["download"], text="Downloading")
+    speed = 0 if by_hand else max(400, int(state().get("line", 0) * 0.6))
+    inside(WORK, "fetch", INSIDE + "/plan.json", str(speed), by_hand=by_hand)
+    tell(stage="preparing", part=0, text="Getting the new version ready")
+    return big
+
+
+SUSPECTS = ("kernel", "graphics", "start", "maxos")
+
+
+def failed(plan, result, reason, suspect=""):
+    """Writes down what went wrong, and leaves out the likely reason next time, so that everything else
+    still arrives. A newer version may be the repaired one, so it is tried as soon as it is there. When
+    that one fails as well, everything new of this part waits for two weeks."""
+    s = state()
+    name = key(plan)
+    before = {n: rule for n, rule in (s.get("skip") or {}).items() if rule.get("until", "9999") >= time.strftime("%Y-%m-%d", time.gmtime())}
+    skip = dict(before)
+    refused, tries = list(s.get("refused_drivers") or []), dict(s.get("tries") or {})
+    tries[name] = tries.get(name, 0) + 1
+    groups = {p.get("group", "") for p in plan["packages"]}
+    if suspect == "driver" or plan.get("drivers") and not plan["packages"]:
+        refused += [attempted(d) for d in plan["drivers"]]
+    elif suspect != "space":
+        # A start that failed can come from any of the first three. Otherwise one after the other.
+        out = {suspect} & groups or (groups & {"kernel", "graphics", "start"} if result == "undone" else set()) or set([g for g in SUSPECTS if g in groups][:1])
+        until = time.strftime("%Y-%m-%d", time.gmtime(now() + 14 * DAY))
+        for p in reversed(plan["packages"]):  # the first package of a source gives it its name
+            if p.get("group") in out:
+                source = "src:" + p["source"]
+                skip[source] = {"from": p["source_version"], "until": until, **({} if source in before else {"only": True}), "title": p["title"], "new": p["new"], "why": reason}
+        if not out:
+            tries[name] = 9  # nothing stands out: wait until there is something new
+    version = (plan.get("next") or {}).get("version") or next((plain(p["new"]) for p in plan["packages"] if p["name"] == "maxos-release"), "")
+    remember({"id": s.get("id", ""), "time": now(), "result": result, "why": reason, "packages": short(plan), "drivers": plan.get("drivers", []), "version": version})
+    tell(stage="idle", part=0, text="", plan={}, problem=reason, tries=dict(list(tries.items())[-40:]), skip=skip, refused_drivers=refused, again=1 if skip != (s.get("skip") or {}) or suspect == "driver" else now() + DAY // 4, news={"kind": result, "id": s.get("id", ""), "time": now()})
+
+
+def plain(version):
+    """1:7.3.8-1~bpo13+1 is 7.3.8 for people"""
+    return re.sub(r"^\d+:|[-+~].*$", "", version or "")
+
+
+def short(plan):
+    return [{k: p[k] for k in ("name", "title", "old", "new", "security")} | ({"fixes": p["fixes"]} if p.get("fixes") else {}) for p in plan.get("packages", [])]
+
+
+# ---------------------------------------------------------------- The whole way
+
+def one_run(by_hand):
+    """Started by maxos-update.timer, or by somebody who can't wait"""
+    fits()
+    try:
+        automatic(by_hand)
+    except Problem as error:  # one of the first steps, before anything was changed
+        ready = load(NEXT + "/info.json", {}).get("id", "")
+        tell(stage="ready" if ready else "idle", id=ready, part=1 if ready else 0, text="", problem=str(error), again=now() + 3600)
+    fits()
+
+
+def automatic(by_hand):
+    if is_live() or os.path.exists(TRIAL):
+        return
+    os.makedirs(PACKAGES, exist_ok=True)
+    s, c = state(), config()
+    if s["stage"] in ("looking", "downloading", "preparing"):  # the computer was switched off in the middle
+        throw_away()
+        tell(stage="idle", part=0, text="", again=1)
+    elif s["stage"] == "ready" and not os.path.exists(NEXT + "/info.json"):
+        tell(stage="idle", again=1)
+    s = state()
+    if os.listdir(maxos_apt.UNFINISHED):
+        maxos_apt.mend()
+    due = by_hand or s.get("waiting") or s.get("checked", 0) < now() - 20 * 3600 or 0 < s.get("again", 0) < now() or 0 < s.get("soon", 0) < now()  # one of the servers did not answer
+    if not due:
+        return None
+    if reason := hindrance("look", by_hand):
+        return tell(waiting=reason)
+    maxos_apt.mend()
+    before, ready = s["stage"], s.get("plan") or {}
+    found = look(by_hand)
+    if before == "ready":
+        tell(stage="ready", id=s["id"], text="", part=1)
+    if not found:
+        return tell(stage=before)
+    only = "security" if c["Automatic"] == "security" and not by_hand else ""
+    plan = {**work([WORK, "plan", only], stdin=json.dumps(state().get("skip") or {}), by_hand=by_hand), "drivers": []}
+    if (driver := driver_wanted(s)) and buildable(plan):
+        plan["drivers"] = [driver]
+    following = (plan.get("news") or {}).get("next") or {}
+    if following and not plan["packages"] and c["Major"] == "yes" and not only and time.strftime("%Y-%m-%d", time.gmtime()) >= following.get("after", "") and root_device():
+        plan["next"] = following
+    nothing = not plan["packages"] and not plan["drivers"] and not plan.get("next")
+    if c["Automatic"] == "off" and not by_hand:
+        return tell(stage=before, found=short(plan), again=0)
+    if nothing or before == "ready" and key(plan) == key(ready):
+        tell(found=[], again=0, left=plan["left"], **({"stage": "idle", "part": 0, "text": "", "id": ""} if nothing and before != "ready" else {}))
+        return None
+    if (state().get("tries") or {}).get(key(plan), 0) >= 2 and not by_hand:
+        return tell(stage=before, text="", again=0)
+    # Something new while an update waits for a restart: only what is urgent is worth doing it all again
+    if before == "ready" and not by_hand and s.get("ready", 0) > now() - 2 * DAY and not {p["name"] + p["new"] for p in plan["packages"] if p["security"]} - {p["name"] + p["new"] for p in ready.get("packages", [])}:
+        return tell(again=0)
+    if reason := hindrance("install", by_hand):
+        return tell(stage=before, waiting=reason, found=short(plan))
+    try:
+        if plan["packages"]:
+            tell(stage="downloading", id=s.get("id", "") if before == "ready" else "", part=0, text="Downloading", plan=plan, found=[], bytes=plan["download"], waiting="")
+            write(ROOM + "/plan.json", json.dumps(plan))
+            speed = 0 if by_hand else max(400, int(state().get("line", 0) * 0.6))
+            fixes = work([WORK, "fetch", ROOM + "/plan.json", str(speed)], by_hand=by_hand).get("fixes", {})
+            for p in plan["packages"]:
+                p["fixes"] = fixes.get(p["name"], [])
+    except Problem as error:
+        offline = re.search("resolv|connect|Temporary|timed out|unreachable|Failed to fetch|Could not", str(error))
+        return tell(stage=before, plan=ready, waiting="offline" if offline else "", problem="" if offline else str(error), again=now() + 1800)
+    if not root_device():
+        return here(plan)
+    for attempt in range(3):
+        try:
+            if os.path.exists(CHANGED):
+                os.remove(CHANGED)
+            prepare(plan, by_hand)
+            break
+        except Again:
+            throw_away()
+            if attempt == 2:
+                return tell(stage="idle", part=0, text="", again=now() + 3600)
+        except Problem as error:
+            throw_away()
+            return failed(state().get("plan") or plan, "failed", str(error), error.suspect)
+    return None
+
+
+def here(plan):
+    """Computers whose disk has no snapshots, set up by hand: straight into the running system"""
+    name = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    tell(stage="preparing", id=name, part=0, text="Installing", plan=plan)
+    write(PACKAGES + "/plan.json", json.dumps(plan))
+    env = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C.UTF-8", "MAXOS_NO_POINT=1"]
+    try:
+        work([*env, WORK, "install", PACKAGES + "/plan.json"])
+    except Problem as error:
+        ok(*env, "dpkg", "--configure", "-a")
+        return failed(plan, "failed", str(error))
+    remember({"id": name, "time": now(), "result": "installed", "packages": short(plan), "drivers": []})
+    clean()
+    return tell(stage="idle", part=0, text="", restart=read("/proc/sys/kernel/random/boot_id"), news={"kind": "installed", "id": name, "time": now()})
+
+
+def clean():
+    for file in glob.glob(PACKAGES + "/*.deb") + glob.glob(PACKAGES + "/partial/*"):
+        os.remove(file)
+    for file in sorted(glob.glob(ROOM + "/logs/*.log"))[:-30]:
+        os.remove(file)
+    if len(lines := read(ROOM + "/switch.log").splitlines()) > 3000:
+        write(ROOM + "/switch.log", "\n".join(lines[-2000:]) + "\n")
+
+
+def rest(by_hand):
+    """What doesn't need a copy: apps and firmware, and the restart when it bothers nobody. The
+    search for updates can go on beside it, so nobody who presses a button waits for an app."""
+    if is_live():
+        return
+    c = config()
+    if (by_hand or state().get("apps", 0) < now() - 20 * 3600) and not hindrance("install", by_hand):
+        with contextlib.suppress(Busy), only_one(what="update-apps"):
+            tell(apps=now())
+            if c["Apps"] == "yes":
+                apps()
+            if c["Firmware"] == "yes":
+                firmware()
+    if by_hand:
+        return
+    with contextlib.suppress(Busy), only_one():
+        s = state()
+        if s["stage"] == "ready":
+            # Two days is long enough to say something about it, and then every three days
+            if max(s.get("ready", 0) + 2 * DAY, s.get("reminded", 0) + 3 * DAY) < now():
+                tell(reminded=now(), news={"kind": "waiting", "id": s["id"], "time": now()})
+            restart_quietly(c)
+
+
+def signed_in():
+    """The sessions of people, not the one of the sign-in screen"""
+    try:
+        found = json.loads(run("loginctl", "list-sessions", "--json=short", check=False) or "[]")
+    except ValueError:
+        return []
+    return [s for s in found if s.get("class", "user").startswith("user")]
+
+
+def needed():
+    """A program has a reason why the computer must stay on, for example because it burns a disc."""
+    return "shutdown" in run("loginctl", "show-session", "-p", "BlockInhibited", "--value", check=False).split(":")
+
+
+def restart_quietly(c):
+    """Nobody is signed in, or it is night and nobody has used the computer for an hour."""
+    if c["Restart"] == "never" or battery() < 100 or run("findmnt", "-no", "SOURCE", "/").startswith("/dev/mapper/"):
+        return  # an encrypted disk would wait for its password
+    present = signed_in()
+    up = float(read("/proc/uptime", "0").split()[0])
+    if present and c["Restart"] == "night" and time.localtime().tm_hour in (2, 3, 4):
+        # The desktop says after five minutes that nobody is there. The time is that of a clock that starts with the computer.
+        present = [s for s in present if not s.get("idle") or int(s.get("since") or 0) / 1e6 > time.monotonic() - int(c.get("AwayAfter", 3600))]
+    if not present and up > int(c.get("QuietAfter", 1800)) and not needed():  # both times are shorter in tests
+        run("systemctl", "reboot", check=False)
+
+
+# ---------------------------------------------------------------- Apps and firmware
+
+def flatpaks():
+    """The apps from Flathub that everybody can use: name, version and commit"""
+    rows = [line.split("\t") for line in run("flatpak", "list", "--system", "--app", "--columns=application,name,version,active", check=False).splitlines()]
+    return {row[0]: row[1:] for row in rows if len(row) == 4}
+
+
+def apps():
+    if os.path.exists("/usr/bin/flatpak") and (before := flatpaks()):
+        with contextlib.suppress(Problem):
+            work(["flatpak", "update", "--system", "--noninteractive", "-y"], unit="maxos-update-apps")
+            work(["flatpak", "uninstall", "--system", "--unused", "--noninteractive", "-y"], unit="maxos-update-apps")
+        after = flatpaks()
+        if changed := [name for name in after if name in before and before[name][2] != after[name][2]]:
+            remember({"id": time.strftime("%Y%m%d-%H%M%S", time.gmtime()), "time": now(), "result": "installed", "kind": "apps", "drivers": [],
+                      "packages": [{"name": name, "title": after[name][0], "old": before[name][1], "new": after[name][1], "security": False} for name in changed]})
+    for person in people():  # Windows programs, AppImages and Flatpaks that belong to one person
+        if os.path.exists(f"/run/user/{person.pw_uid}/bus"):
+            ok("systemctl", "--user", f"--machine={person.pw_name}@", "start", "--no-block", "maxos-app-updates.service")
+
+
+def firmware():
+    """Only from the makers of the devices, through the signed catalogue of the Linux Vendor Firmware Service"""
+    if not os.path.exists("/usr/bin/fwupdmgr") or battery() < 100:
+        return
+    in_use = ok("systemctl", "is-active", "--quiet", "fwupd.service")
+    try:
+        look_for_firmware()
+    finally:
+        # It would stay for hours with its 40 MB. Whoever needs it next starts it again.
+        resting = '"data":1}' in run("busctl", "--auto-start=no", "--json=short", "get-property", "org.freedesktop.fwupd", "/", "org.freedesktop.fwupd", "Status", check=False)
+        if resting and not in_use:
+            ok("systemctl", "stop", "fwupd.service")
+
+
+def look_for_firmware():
+    ok("fwupdmgr", "refresh", "--force")
+    try:
+        found = json.loads(run("fwupdmgr", "get-updates", "--json", check=False) or "{}").get("Devices", [])
+    except ValueError:
+        return
+    # Windows beside MaxOS: the security chip gives the key of a BitLocker drive only to the start that it knows.
+    # New firmware of the computer, or new Secure Boot lists, would make Windows ask for the long recovery key.
+    guarded = "BitLocker" in run("lsblk", "-rno", "FSTYPE", check=False).split()
+    for device in found:
+        flags = device.get("Flags", [])
+        if guarded and str(device.get("Plugin", "")).startswith("uefi"):
+            print(f"{device.get('Name', 'Firmware')}: left as it is, because a drive with BitLocker would ask for its recovery key")
+            continue
+        # Nothing that needs hands on the device, or that would lock an encrypted disk
+        if "updatable" not in flags or any(f in flags for f in ("needs-bootloader", "locked", "affects-fde", "emulated")) or not device.get("Releases"):
+            continue
+        release = device["Releases"][0]
+        # It would also say yes to sending a report about this computer, so it must not ask that
+        if ok("fwupdmgr", "update", device["DeviceId"], "--assume-yes", "--no-reboot-check", "--no-unreported-check", "--no-remote-check", "--no-metadata-check"):
+            remember({"id": time.strftime("%Y%m%d-%H%M%S", time.gmtime()), "time": now(), "result": "installed", "kind": "firmware", "drivers": [],
+                      "packages": [{"name": device["DeviceId"], "title": f"Firmware of {device.get('Name', 'a device')}", "old": device.get("Version", ""), "new": release.get("Version", ""), "security": release.get("Urgency") in ("high", "critical")}]})
+            tell(news={"kind": "firmware", "id": device["DeviceId"], "time": now()})
+
+
+# ---------------------------------------------------------------- After the restart
+
+def finish():
+    """The first thing after a start in which the initramfs exchanged the system"""
+    import maxos_restore
+    words = boot_words()
+    if name := words.get("update"):
+        info = load(NEXT + "/info.json", {})
+        if info.get("id") != name:
+            return
+        write(TRIAL, json.dumps(info))
+        about = f"/boot/points/{info['point']}/info.json"
+        write(about, json.dumps({**load(about, {}), "title": "Before the last update", "time": now()}))
+        os.remove(NEXT + "/info.json")
+        maxos_restore.boot_files(NEXT)
+        shutil.rmtree(NEXT, ignore_errors=True)
+        tell(stage="trial", id=name, point="", plan=load(ROOM + "/ready.json", state().get("plan")))
+    elif undone := words.get("undo"):
+        point, _, name = undone.partition(",")
+        s = state()
+        with top() as t:
+            for old in ("@failed", "@next", "@now"):
+                drop(t, old)
+            gone = not os.path.isdir(f"{t}/@points/{point}")
+        for file in (TRIAL, NEXT + "/info.json"):
+            if os.path.exists(file):
+                os.remove(file)
+        shutil.rmtree(NEXT, ignore_errors=True)
+        maxos_restore.boot_files(f"/boot/points/{point}")
+        if gone:  # it is the running system now
+            shutil.rmtree(f"/boot/points/{point}", ignore_errors=True)
+        else:
+            maxos_restore.delete(point)
+        boot_menu()
+        run("grub-editenv", "/boot/grub/grubenv", "unset", "maxos_trial")
+        tell(point="")
+        if s.get("id") == name and s["stage"] != "idle":
+            plan = load(ROOM + "/ready.json", s.get("plan") or {"packages": []})
+            log, tries = read(ROOM + "/switch.log"), dict(s.get("tries") or {})
+            code = re.search(rf"^put {name}: (\d)", log, re.M)
+            if code and code[1] == "3":  # packages were changed meanwhile: just do it again
+                tell(stage="idle", part=0, text="", again=1)
+            elif not code and f"begin put {name}" in log and tries.get(key(plan), 0) < 2:  # the power went off in the middle
+                tries[key(plan)] = tries.get(key(plan), 0) + 1
+                tell(stage="idle", part=0, text="", again=1, tries=tries)
+            else:
+                failed(plan, "undone", "MaxOS did not reach the desktop with this update, so it went back to the version before.")
+
+
+def desktop_ready(only_people):
+    """Whether a desktop has drawn itself: of a person, or also the sign-in screen"""
+    return [p for p in glob.glob("/run/user/*/maxos-ready") if not only_people or 1000 <= int(p.split("/")[3]) < 60000]
+
+
+def give_up(name):
+    """The boot menu sees that this start wasn't a good one and goes back."""
+    run("grub-editenv", "/boot/grub/grubenv", "set", "maxos_started=no", f"maxos_trial={name}", check=False)
+    os.sync()
+    run("systemctl", "reboot", check=False)
+    time.sleep(60)
+    run("systemctl", "reboot", "--force", check=False)
+
+
+def watch():
+    """Looks after the first start with an update: it has to show the sign-in screen, and then the
+    desktop of the first person who signs in."""
+    info = load(TRIAL, {})
+    if not info:
+        return None
+    for second in range(180):
+        if desktop_ready(False):
+            break
+        if second > 15 and ok("systemctl", "is-failed", "--quiet", "maxos-login.service"):
+            return give_up(info["id"])
+        time.sleep(1)
+    else:
+        return give_up(info["id"])
+    # It stays there. Between the sign-in screen and a desktop there is none for a moment.
+    gone = 0
+    for second in range(20):
+        time.sleep(1)
+        gone = 0 if ok("pgrep", "-x", "maxwm|maxwm-lite") else gone + 1
+        if gone >= 12:
+            return give_up(info["id"])
+        if second >= 5 and not gone:
+            break
+    # Switching the computer off now is no failure
+    run("grub-editenv", "/boot/grub/grubenv", "unset", "maxos_started", check=False)
+    known, since, lost = set(), {}, 0
+    while True:
+        if desktop_ready(True):
+            time.sleep(10)
+            if desktop_ready(True):
+                return commit(info)
+            lost += 1  # it closed again by itself
+        there = {s["session"] for s in signed_in() if s.get("seat")}
+        for one in there - known:
+            since[one] = time.monotonic()
+        lost += len(known - there)  # signed in, and back at the sign-in screen without a desktop
+        known = there
+        if lost >= 2 or any(time.monotonic() - since[one] > 90 for one in there):
+            return give_up(info["id"])
+        time.sleep(1)
+
+
+def commit(info):
+    """The update has proven itself."""
+    s = state()
+    plan = s.get("plan") or {"packages": [], "drivers": []}
+    os.remove(TRIAL)
+    run("grub-editenv", "/boot/grub/grubenv", "unset", "maxos_trial", check=False)
+    if any(p["name"].startswith(("shim-", "grub-")) for p in plan["packages"]):
+        ok("/usr/lib/maxos/boot-install")
+    boot_menu()
+    names = {p["name"] for p in plan["packages"]}
+    release = load(RELEASE, {}) if "maxos-release" in names else {}
+    remember({"id": info["id"], "time": now(), "result": "installed", "point": info["point"], "packages": short(plan), "gone": plan.get("gone", []), "drivers": plan.get("drivers", []), "version": release.get("version", ""), "notes": release.get("notes", [])})
+    if "nvidia-driver-libs" in names or any(d.startswith("nvidia") for d in plan.get("drivers", [])):
+        ok("/usr/lib/maxos/drivers-admin", "flatpak")  # games from Flathub need the same version of the driver
+    done = {"src:" + p.get("source", "") for p in plan["packages"]}  # a newer version works, so the old trouble is over
+    skip = {n: rule for n, rule in (s.get("skip") or {}).items() if n not in done}
+    tell(stage="idle", part=0, text="", problem="", plan={}, tries={}, id="", again=1, skip=skip, news={"kind": "installed", "id": info["id"], "time": now()})  # maybe another one follows
+    clean()
+
+
+def stale():
+    """Packages changed in the running system, so a prepared copy no longer fits. Called after dpkg."""
+    write(CHANGED, "")
+    with open("/run/maxos/update.lock", "w", encoding="ascii") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # the run that is going on looks for it at its end
+        fits()
+
+
+def fits():
+    """Drops a prepared update that no longer fits. The next run makes it again."""
+    if state()["stage"] == "ready" and os.path.exists(CHANGED):
+        throw_away()
+        tell(stage="idle", part=0, text="", again=1)
+
+
+def returned(point):
+    """Somebody went back to an earlier state. What was installed since then must not come again by itself."""
+    entries = history()
+    when = load(f"/boot/points/{point}/info.json", {}).get("time", now())
+    tries = dict(state().get("tries") or {})
+    for entry in entries:
+        if entry["result"] == "installed" and entry.get("point") and entry["time"] >= when - 60:
+            entry["result"] = "taken back"
+            tries[key(entry)] = 9
+    write(ROOM + "/history.json", json.dumps(entries, ensure_ascii=False))
+    throw_away()
+    tell(stage="idle", part=0, text="", plan={}, tries=tries, id="")
+
+
+# ---------------------------------------------------------------- For people
+
+def install(names):
+    """Single packages at once, into the running system, because somebody asked for them"""
+    from maxos_apt import apt, fresh
+    if not names or not all(re.fullmatch(r"[a-z0-9][a-z0-9+.:-]+", n) for n in names):
+        fail("Name the packages to update.")
+    apt(["install", "--only-upgrade", *names], f"Installing {names[0]}", fresh())
+
+
+def undo():
+    entry = next((e for e in history() if e["result"] == "installed" and e.get("point")), None)
+    if not entry or not os.path.isdir(f"/boot/points/{entry['point']}"):
+        fail("There is no update to undo.")
+    run("maxos-restore", "to", entry["point"])
+    print("Restart the computer to use the version before the last update.")
+
+
+def left_out(s):
+    """What did not work on this computer, for people"""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    rules = {n: rule for n, rule in (s.get("skip") or {}).items() if rule.get("title") and rule.get("until", "9999") >= today}
+    if release := rules.get("src:maxos-release"):  # a version of MaxOS is one thing, whatever it consists of
+        rules = {"": {**release, "title": "MaxOS"}} | {n: rule for n, rule in rules.items() if not n.startswith("src:maxos-")}
+    return [{k: rule.get(k, "") for k in ("title", "new", "why")} | {"until": "" if rule.get("only") else rule["until"]} for rule in rules.values()]
+
+
+def overview():
+    s = state()
+    release = load(RELEASE, {})
+    s["available"] = os.path.isdir(ROOM)
+    s["config"] = config()
+    s["version"] = release.get("version") or settings("/etc/os-release").get("VERSION_ID", "").strip('"')
+    s["notes"] = release.get("notes", [])
+    s["performance"] = release.get("performance", [])
+    s["history"] = history()[:40]
+    s["restart"] = s["stage"] == "ready" or s.get("restart") == read("/proc/sys/kernel/random/boot_id")
+    s["updates"] = s.get("found") or (s.get("plan") or {}).get("packages", []) if s["stage"] != "idle" or s.get("found") else []
+    s["size"] = sum(u.get("size", 0) for u in s["updates"])
+    s["automatic"] = s["config"]["Automatic"]
+    s["left_out"] = left_out(s)
+    s["left_out"] += [{"title": "Driver for " + ("Broadcom Wi-Fi" if d.startswith("broadcom") else "NVIDIA graphics"), "new": d.partition(" ")[2], "why": "It could not be installed on this computer.", "until": ""} for d in s.get("refused_drivers") or []]
+    s["apps_history"] = load((os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")) + "/maxos/app-updates.json", {}).get("history", [])[:40]
+    for hidden in ("plan", "found", "tries"):
+        s.pop(hidden, None)
+    return s
+
+
+WAITING = {"game": "It goes on when the game is over.", "metered": "It waits for a connection without data limit.", "battery": "It waits until the computer is plugged in.", "hours": "It waits for the hours you chose.",
+           "paused": "Updates are paused.", "offline": "The internet can't be reached. It tries again by itself."}
+STAGES = {"idle": "MaxOS is up to date.", "looking": "Looking for updates…", "downloading": "Downloading updates…", "preparing": "Getting updates ready in the background…", "ready": "An update is ready. The next restart puts it in place.",
+          "trial": "The update is in place. MaxOS keeps the version before it until the desktop has been seen."}
+
+
+def status():
+    s = overview()
+    if "--json" in sys.argv:
+        return show(s)
+    part = f" {s['part'] * 100:.0f} %" if s["stage"] in ("downloading", "preparing") else ""
+    print(f"MaxOS {s['version']}\n{STAGES[s['stage']] if s['stage'] != 'idle' or not s['updates'] else str(len(s['updates'])) + ' updates are waiting.'}{part}")
+    if s.get("waiting"):
+        print(WAITING.get(s["waiting"], ""))
+    if s.get("problem"):
+        print("Last problem: " + s["problem"])
+    if s["left_out"]:
+        print("Left out, because it did not work on this computer: " + ", ".join(dict.fromkeys(f"{x['title']} {plain(x['new'])}".strip() for x in s["left_out"])) + "\nMaxOS takes the next version by itself. To try this one again:  maxos-update again")
+    for u in s["updates"]:
+        if u["old"]:
+            print(f"  {u['title']}  {u['new']}" + ("  (security)" if u["security"] else ""))
+    if s.get("checked"):
+        print("Last look: " + time.strftime("%d %b %Y %H:%M", time.localtime(s["checked"])))
+    return None
+
+
+def show_history():
+    for e in history():
+        print(f"{time.strftime('%d %b %Y %H:%M', time.localtime(e['time']))}  {e['result']}" + (f"  {e['why']}" if e.get("why") else ""))
+        for p in e["packages"]:
+            if p["old"]:
+                print(f"    {p['title']}  {p['old']} → {p['new']}" + (f"  closes {len(p['fixes'])} security holes" if p.get("fixes") else ""))
+    if not history():
+        print("No update was installed yet.")
+
+
+def change(name, value):
+    if name == "Paused":
+        value = str(now() + int(float(value) * DAY)) if float(value) > 0 else ""
+    elif name not in CHOICES or CHOICES[name] and value not in CHOICES[name] or name == "Hours" and not re.fullmatch(r"(\d{1,2}-\d{1,2})?", value):
+        fail(f"{name} can be: {', '.join(CHOICES.get(name) or ['a time such as 22-6'])}" if name in CHOICES else f"There is no setting {name}. There are: {', '.join(CHOICES)}.")
+    set_value(CONFIG + "/update.conf", name, value)
+    if name == "Channel":
+        ok("/usr/lib/maxos/update-sources", value)
+        tell(again=1)
+
+
+def now_please():
+    """Hands the work to the service, so that it goes on when the window or the terminal is closed."""
+    if state()["stage"] in ("looking", "downloading", "preparing") and ok("systemctl", "is-active", "--quiet", "maxos-update.service"):
+        return
+    run("systemctl", "start", "--no-block", "maxos-update-now.service")
+
+
+ADMIN = {"now": "update", "again": "update-again", "refresh": "refresh", "undo": "update-undo", "set": "update-set", "pause": "update-set", "resume": "update-set"}
+
+
+def main():
+    global ALOUD
+    words = sys.argv[1:] or ["status"]
+    command, rest_ = words[0], words[1:]
+    if command in ("status", "--json"):
+        return status()
+    if command == "history":
+        return show_history()
+    if command == "settings":
+        return print("\n".join(f"{k} = {v}" for k, v in config().items() if k in CHOICES))
+    if command in ("-h", "--help", "help"):
+        return print(__doc__)
+    if command == "pause":
+        command, rest_ = "set", ["Paused", (rest_ or ["7"])[0]]
+    if command == "resume":
+        command, rest_ = "set", ["Paused", "0"]
+    if os.geteuid():
+        if command == "install":
+            os.execvp("pkexec", ["pkexec", "/usr/lib/maxos/app-admin", "update", *rest_])
+        if command not in ADMIN:
+            fail(__doc__, 2)
+        os.execvp("pkexec", ["pkexec", "/usr/lib/maxos/admin", ADMIN[command], *rest_])
+    if command in ("automatic", "at-once"):
+        by_hand, before = command == "at-once", state().get("checked")
+        with contextlib.suppress(Busy), only_one(wait=by_hand):  # the run that is going on does the same
+            one_run(by_hand)
+        if state().get("checked") != before:  # it got through, so update-repair has nothing to do
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(ROOM + "/crashes")
+        rest(by_hand)
+    elif command in ("now", "again"):
+        if command == "again":
+            tell(skip={}, tries={}, refused_drivers=[], problem="")
+        now_please()
+        print("Looking for updates in the background. See how it goes with:  maxos-update")
+    elif command == "refresh":
+        ALOUD = True
+        with only_one(wait=True):
+            if not look(True):
+                fail("MaxOS could not reach the update servers. Check the internet connection and try again.")
+            tell(stage="idle", found=short(work([WORK, "plan"], stdin=json.dumps(state().get("skip") or {}))))
+    elif command == "install":
+        install(rest_)
+    elif command == "undo":
+        undo()
+    elif command == "set" and len(rest_) == 2:
+        change(*rest_)
+    elif command == "finish":
+        finish()
+    elif command == "watch":
+        watch()
+    elif command == "stale":
+        stale()
+    elif command == "returned" and len(rest_) == 1:
+        returned(rest_[0])
+    else:
+        fail(__doc__, 2)
+    return None
+
+
+if __name__ == "__main__":
+    main()

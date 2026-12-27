@@ -1,0 +1,11 @@
+MaxOS apps package: GPL-3.0-or-later.
+
+Files: /usr/share/themes/adw-gtk3*
+Copyright: lassekongo83 and contributors, https://github.com/lassekongo83/adw-gtk3
+License: LGPL-2.1
+
+Files: /etc/mpv/scripts/uosc, /etc/mpv/fonts
+Copyright: Tomas Klaen and contributors, https://github.com/tomasklaen/uosc
+License: LGPL-2.1-or-later
+
+ The full text of both licenses is in /usr/share/common-licenses.

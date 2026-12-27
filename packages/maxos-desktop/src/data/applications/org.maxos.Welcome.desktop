@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Welcome
+Comment=Get to know MaxOS
+Icon=org.maxos.Welcome
+Exec=maxos-welcome
+Categories=System;
+Keywords=tour;help;tips;start;
+Terminal=false

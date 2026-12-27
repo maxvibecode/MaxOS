@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Decides what goes into the initramfs: the drivers that are needed to type, and to
+# find, unlock and restore the disk. Graphics and network drivers load later, from the
+# disk. With their firmware they made this file 218 MB large (docs/TUNING.md).
+case ${1:-} in prereqs) echo udev btrfs plymouth cryptroot live kms; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+
+# For scripts/local-premount/maxos-restore
+if [ -x /usr/bin/btrfs ]; then copy_exec /usr/bin/btrfs; fi
+
+# MODULES=list comes from conf.d/maxos. With another setting the choice is not ours.
+[ "$MODULES" = list ] || exit 0
+auto_add_modules base scsi block ata mmc usb_storage firewire
+copy_modules_dir kernel/crypto
+for folder in "$MODULESDIR"/kernel/arch/*/crypto; do
+	if [ -d "$folder" ]; then copy_modules_dir "${folder#"$MODULESDIR"/}"; fi
+done
+manual_add_modules dm_mod dm_crypt loop overlay squashfs isofs vfat nls_ascii nls_cp437 nls_utf8
+# Keyboards of Surface laptops
+manual_add_modules =drivers/platform/surface =drivers/hid/surface-hid
+# Sensors with large firmware, and graphics that other hooks ask for
+grep -vxE 'intel[-_]ish.*|i915|xe|radeon|amdgpu|nouveau|nfs|nfsv.*|af_packet' "$__MODULES_TO_ADD" >"$__MODULES_TO_ADD.maxos" || true
+cat "$__MODULES_TO_ADD.maxos" >"$__MODULES_TO_ADD"
+rm -f "$__MODULES_TO_ADD.maxos"

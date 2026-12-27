@@ -1,0 +1,26 @@
+# Tab completion for the app command
+_app() {
+	local word=${COMP_WORDS[COMP_CWORD]} before=${COMP_WORDS[COMP_CWORD - 1]} how=${COMP_WORDS[1]}
+	COMPREPLY=()
+	if [[ $before == --from ]]; then
+		COMPREPLY=($(compgen -W 'debian flathub appimage windows' -- "$word"))
+	elif ((COMP_CWORD == 1)); then
+		COMPREPLY=($(compgen -W 'install remove update search list info open help' -- "$word"))
+	elif [[ $word == -* ]]; then
+		COMPREPLY=($(compgen -W '--from --yes --quiet --json --updates --all --list' -- "$word"))
+	else
+		case $how in
+			install | add | get | info | show)
+				((${#word} > 1)) && COMPREPLY=($(apt-cache --no-generate pkgnames "$word" 2>/dev/null | head -200))
+				[[ $how == install ]] && COMPREPLY+=($(compgen -f -X '!*.@(deb|AppImage|appimage|flatpakref|flatpak|exe|msi)' -- "$word") $(compgen -d -- "$word"))
+				;;
+			remove | uninstall | rm)
+				COMPREPLY=($(compgen -W "$(apt-mark showmanual 2>/dev/null) $(flatpak list --app --columns=application 2>/dev/null)" -- "$word"))
+				;;
+			open | update | upgrade)
+				COMPREPLY=($(compgen -W "$(flatpak list --app --columns=application 2>/dev/null)" -- "$word"))
+				;;
+		esac
+	fi
+}
+complete -o filenames -F _app app

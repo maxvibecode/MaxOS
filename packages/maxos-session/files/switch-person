@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shows the sign-in screen beside the running sessions: somebody else can use the computer, and
+# everything of the first person stays open. Each further person gets a console of their own.
+set -eu
+for s in $(loginctl show-seat seat0 -p Sessions --value); do
+	if [ "$(loginctl show-session "$s" -p Class --value)" = greeter ]; then exec loginctl activate "$s"; fi
+done
+for vt in 8 9 10 11 12; do
+	if ! systemctl -q is-active "maxos-login@$vt.service"; then exec systemctl start "maxos-login@$vt.service"; fi
+done
+echo "Too many people are signed in" >&2
+exit 1

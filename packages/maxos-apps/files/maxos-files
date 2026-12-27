@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opens the file manager:   maxos-files [FOLDER... | --home | --windows | --select FILE]
+case ${1:-} in
+--home) set -- "$HOME" ;;
+--windows)
+	drive=${XDG_DATA_HOME:-$HOME/.local/share}/maxos/windows/main/drive_c
+	if [ -d "$drive" ]; then set -- "$drive"; else set -- "$HOME"; fi
+	;;
+--select)
+	uri=$(python3 -S -c 'import sys, urllib.parse, os; print("file://" + urllib.parse.quote(os.path.abspath(sys.argv[1])))' "$2")
+	exec gdbus call --session --dest org.freedesktop.FileManager1 --object-path /org/freedesktop/FileManager1 \
+		--method org.freedesktop.FileManager1.ShowItems "['$uri']" "" >/dev/null
+	;;
+[A-Za-z]:*) set -- "$(python3 -S /usr/lib/maxos/maxos_paths.py "$1")" ;;
+esac
+exec pcmanfm-qt --profile=default "$@"

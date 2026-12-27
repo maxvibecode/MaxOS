@@ -1,0 +1,2 @@
+# Whoever sits at the computer may use its virtualization
+KERNEL=="kvm", TAG+="uaccess", OPTIONS+="static_node=kvm"

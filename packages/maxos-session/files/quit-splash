@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Keeps the start picture on the screen until the desktop has drawn over it.
+tries=0
+while [ $tries -lt 200 ] && ! ls /run/user/*/maxos-ready >/dev/null 2>&1; do
+	if ! plymouth --ping 2>/dev/null; then exit 0; fi
+	tries=$((tries + 1))
+	sleep 0.1
+done
+exec plymouth quit --retain-splash

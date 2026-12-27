@@ -1,0 +1,748 @@
+#!/usr/bin/python3 -S
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Windows in a virtual machine, for the programs that MaxOS can't run by itself.
+It needs your own Windows: the disc image (ISO) from Microsoft, and a license.
+
+  maxos-winvm status [--json]
+  maxos-winvm look ISO [--json]            which editions are on a disc
+  maxos-winvm make ISO [edition=NAME] [memory=MB] [processors=N] [disk=GB]    a product key comes from stdin
+  maxos-winvm open FILE [ARGUMENTS]        a program or document from MaxOS, in a window of its own
+  maxos-winvm run ID                       a program from the Start menu of Windows
+  maxos-winvm desktop                      the whole screen of Windows
+  maxos-winvm set [memory=MB] [processors=N] [idle=MINUTES]
+  maxos-winvm start | stop | delete
+"""
+import glob
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+
+HOME = os.path.expanduser("~")
+DATA = (os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share")
+BOX = DATA + "/maxos/winvm"
+RUN = (os.environ.get("XDG_RUNTIME_DIR") or "/tmp") + "/maxos-winvm"
+SHARE = os.environ.get("MAXOS_WINVM_SHARE") or "/usr/share/maxos/winvm"
+MENU = DATA + "/applications"
+FIRMWARE = "/usr/share/OVMF/OVMF_%s_4M.ms.fd"
+PARTS = {"qemu-system-x86_64": "qemu-system-x86", "qemu-img": "qemu-utils", "swtpm": "swtpm", "xfreerdp3": "freerdp3-x11"}
+FILES = {FIRMWARE % "CODE": "ovmf", "/usr/lib/x86_64-linux-gnu/qemu/ui-gtk.so": "qemu-system-gui"}
+GB = 1 << 30
+
+
+class Problem(Exception):
+    """Something the person should read."""
+
+
+def say(value):
+    print(json.dumps(value, ensure_ascii=False), flush=True)
+
+
+def tell(part, text):
+    say({"part": round(part, 3), "text": text})
+
+
+def output(*command, **options):
+    try:
+        return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, errors="replace", check=False, **options).stdout
+    except OSError:
+        return ""
+
+
+def load(path, otherwise):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return otherwise
+
+
+def save(path, value, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    part = f"{path}.{os.getpid()}"
+    with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False, indent=1)
+    os.replace(part, path)
+
+
+def config():
+    return load(BOX + "/config.json", {})
+
+
+def running():
+    """What the machine is doing, or nothing"""
+    now = load(RUN + "/state.json", {})
+    try:
+        os.kill(now.get("pid", 0) or 1 << 30, 0)
+        return now
+    except OSError:
+        return {}
+
+
+# ---------------------------------------------------------------- can it work here?
+
+def memory():
+    with open("/proc/meminfo", encoding="ascii") as f:
+        return int(f.readline().split()[1]) * 1024
+
+
+def missing():
+    return sorted({p for c, p in PARTS.items() if not shutil.which(c)} | {p for f, p in FILES.items() if not os.path.exists(f)})
+
+
+def flags():
+    """What the processor can do"""
+    with open("/proc/cpuinfo", encoding="ascii", errors="replace") as f:
+        return set((re.search(r"(?m)^flags\s*:(.*)$", f.read()) or ["", ""])[1].split())
+
+
+def obstacle():
+    """Why Windows can't run in this computer, in plain words; empty when it can."""
+    if not flags() & {"vmx", "svm"}:
+        return "The processor of this computer has no virtualization, or it is switched off in the settings of the firmware (UEFI or BIOS), often under the name VT-x, SVM or Virtualization Technology."
+    if not os.path.exists("/dev/kvm"):
+        return "Virtual machines are switched off in this system."
+    try:
+        os.close(os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC))
+    except PermissionError:
+        return "Your account may not use virtual machines. An administrator can add it to the group kvm."
+    except OSError:
+        return "Virtualization is switched off in the settings of the firmware (UEFI or BIOS). It is often called VT-x, SVM or Virtualization Technology."
+    if memory() < 5.5 * GB:
+        return "Windows needs 4 GB of memory for itself, so the computer should have at least 6 GB."
+    return ""
+
+
+def sizes():
+    """Memory in MB and processors that leave enough for MaxOS itself"""
+    have = memory() / GB
+    return {"memory": 4096 if have < 12 else 6144 if have < 24 else 8192, "processors": max(2, min(8, (os.cpu_count() or 2) // 2))}
+
+
+def status():
+    box, now = config(), running()
+    free = shutil.disk_usage(BOX if os.path.isdir(BOX) else HOME).free
+    made = {} if not box else {"windows": box.get("windows", ""), "edition": box.get("edition", ""), "single": box.get("single", False), "memory": box["memory"], "processors": box["processors"], "idle": box.get("idle", 10), "user": box["user"],
+                               "disk": os.stat(BOX + "/disk.qcow2").st_blocks * 512 if os.path.exists(BOX + "/disk.qcow2") else 0}
+    return {"obstacle": obstacle(), "missing": missing(), "state": now.get("state", "off") if box else "none", "ready": box.get("ready", False), "free": free, "most": {"memory": int(memory() / GB * 0.7) * 1024, "processors": os.cpu_count() or 2},
+            "suggest": sizes(), "programs": len(load(BOX + "/programs.json", [])), **made}
+
+
+# ---------------------------------------------------------------- the disc from Microsoft
+
+def udisks(*words):
+    done = subprocess.run(["udisksctl", *words, "--no-user-interaction"], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False, env={**os.environ, "LC_ALL": "C"})
+    return done.stdout if done.returncode == 0 else ""
+
+
+def look(iso):
+    """The editions on a Windows disc: [{index, name, edition, language, build, single}]"""
+    if not os.path.isfile(iso):
+        raise Problem(f"There is no file {iso}.")
+    loop = re.search(r"/dev/loop\d+", udisks("loop-setup", "-r", "-f", iso))
+    if not loop:
+        raise Problem("This file is not a disc image.")
+    try:
+        place = re.search(r" at (/.+?)\.?\s*$", udisks("mount", "-b", loop[0]))
+        image = next((p for p in (f"{place[1]}/sources/install.{e}" for e in ("wim", "esd")) if os.path.exists(p)), None) if place else None
+        if not image:
+            raise Problem("This is not a disc with Windows on it.")
+        with open(image, "rb") as f:
+            head = f.read(96)
+            if head[:5] != b"MSWIM":
+                raise Problem("The disc with Windows on it is damaged. Download it again.")
+            size, at = struct.unpack("<QQ", head[72:88])
+            f.seek(at)
+            text = f.read(size & (1 << 56) - 1).decode("utf-16", "replace")
+    finally:
+        udisks("unmount", "-b", loop[0])
+        udisks("loop-delete", "-b", loop[0])
+    found = []
+    for part in re.findall(r'(?s)<IMAGE INDEX="(\d+)">(.*?)</IMAGE>', text):
+        def fact(name, inside=part[1]):
+            return (re.search(rf"<{name}>(.*?)</{name}>", inside) or ["", ""])[1]
+        kind = fact("EDITIONID")
+        if fact("ARCH") not in ("9", ""):
+            raise Problem("This Windows is made for another kind of processor (ARM). It needs to be the version for x64.")
+        found.append({"index": int(part[0]), "name": fact("DISPLAYNAME") or fact("NAME"), "edition": kind, "language": fact("DEFAULT") or fact("LANGUAGE") or "en-US", "build": int(fact("BUILD") or 0),
+                      # Home editions have no Remote Desktop, which shows single windows
+                      "single": bool(re.match(r"(?i)professional|enterprise|education|iotenterprise|server|pro", kind))})
+    if not found:
+        raise Problem("This disc has no Windows that can be installed.")
+    return found
+
+
+def disc(path, files):
+    """Writes a small CD (ISO 9660 with long names): files is {"folder/name": bytes}."""
+    sector = 2048
+    folders = {"": []}
+    for name in sorted(files):
+        folder, _, short = name.rpartition("/")
+        folders.setdefault(folder, []).append(short)
+    for folder in [f for f in folders if f]:
+        folders[""].append(folder)
+    order = [""] + sorted(f for f in folders if f)
+
+    def both(number, size):
+        return number.to_bytes(size, "little") + number.to_bytes(size, "big")
+
+    def record(name, at, size, is_folder):
+        body = both(at, 4) + both(size, 4) + bytes((126, 1, 1, 0, 0, 0, 0)) + bytes((2 if is_folder else 0, 0, 0)) + both(1, 2) + bytes((len(name),)) + name
+        body += b"\0" * (len(body) % 2)
+        return bytes((len(body) + 2, 0)) + body
+
+    def names(wide):
+        """How files are called on the disc: in full, and as 8.3 names for the oldest readers"""
+        out = {}
+        for i, full in enumerate(sorted(files) + order[1:]):
+            short = full.rpartition("/")[2]
+            stem, _, ending = short.upper().partition(".")
+            out[full] = short.encode("utf-16-be") if wide else (re.sub(r"[^A-Z0-9]", "_", stem)[:6] + f"{i:02d}" + ("." + ending[:3] + ";1" if full in files else "")).encode()
+        return out
+    # 16 system area, 3 descriptors, 4 path tables, folders twice, then the files
+    at = 16 + 3 + 4
+    places = {}
+    for wide in (False, True):
+        for folder in order:
+            places[wide, folder] = at
+            at += 1
+    for name in sorted(files):
+        places[name] = at
+        at += max(1, -(-len(files[name]) // sector))
+    total = at
+    image = bytearray(total * sector)
+
+    def put(where, data):
+        image[where * sector:where * sector + len(data)] = data
+    for wide in (False, True):
+        called = names(wide)
+        tables = {"little": b"", "big": b""}
+        for folder in order:
+            name = called[folder] if folder else b"\0"
+            for kind in tables:
+                tables[kind] += bytes((len(name), 0)) + places[wide, folder].to_bytes(4, kind) + (1).to_bytes(2, kind) + name + (b"\0" if len(name) % 2 else b"")
+            data = record(b"\0", places[wide, folder], sector, True) + record(b"\1", places[wide, ""], sector, True)
+            inside = [(called[(folder + "/" if folder else "") + n], (folder + "/" if folder else "") + n) for n in folders[folder]]
+            for short, full in sorted(inside):
+                data += record(short, places[wide, full] if full in order else places[full], sector if full in order else len(files[full]), full in order)
+            put(places[wide, folder], data)
+        first = 19 + (2 if wide else 0)
+        put(first, tables["little"])
+        put(first + 1, tables["big"])
+
+        def text(words, size, wide=wide):
+            return words.encode("utf-16-be").ljust(size, b"\0")[:size] if wide else words.upper().encode().ljust(size)
+        empty = b"\0" * 32 if wide else b" " * 32
+        put(16 + wide, bytes((2 if wide else 1,)) + b"CD001\1" + b"\0" + empty + text("MAXOS", 32) + b"\0" * 8 + both(total, 4) + (b"%/E" if wide else b"").ljust(32, b"\0") + both(1, 2) + both(1, 2) + both(sector, 2)
+            + both(len(tables["little"]), 4) + first.to_bytes(4, "little") + b"\0" * 4 + (first + 1).to_bytes(4, "big") + b"\0" * 4 + record(b"\0", places[wide, ""], sector, True) + text("", 128) * 4 + text("", 37) * 3
+            + (b"2026010100000000\0" * 2) + b"0000000000000000\0" + b"2026010100000000\0" + b"\1\0")
+    put(18, b"\xffCD001\1")
+    for name, data in files.items():
+        put(places[name], data)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.write(image)
+
+
+ZONES = {"Europe/London": "GMT Standard Time", "Europe/Berlin": "W. Europe Standard Time", "Europe/Paris": "Romance Standard Time", "Europe/Warsaw": "Central European Standard Time", "Europe/Athens": "GTB Standard Time", "Europe/Moscow": "Russian Standard Time",
+         "America/New_York": "Eastern Standard Time", "America/Chicago": "Central Standard Time", "America/Denver": "Mountain Standard Time", "America/Los_Angeles": "Pacific Standard Time", "America/Sao_Paulo": "E. South America Standard Time",
+         "Asia/Tokyo": "Tokyo Standard Time", "Asia/Shanghai": "China Standard Time", "Asia/Kolkata": "India Standard Time", "Asia/Dubai": "Arabian Standard Time", "Australia/Sydney": "AUS Eastern Standard Time"}
+
+
+def zone():
+    """The time zone under the name Windows has for it. Others with the same clock do as well."""
+    here = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
+    if here in ZONES:
+        return ZONES[here]
+    from zoneinfo import ZoneInfo
+    import datetime
+    days = [datetime.datetime(2026, m, 15, 12) for m in (1, 7)]
+    try:
+        mine = [ZoneInfo(here).utcoffset(d) for d in days]
+        return next((w for z, w in ZONES.items() if [ZoneInfo(z).utcoffset(d) for d in days] == mine), "UTC")
+    except (KeyError, ValueError, OSError):
+        return "UTC"
+
+
+def answers(box, key):
+    """The disc that answers the questions of Windows' setup"""
+    from xml.sax.saxutils import escape
+    locale = (os.environ.get("LANG") or "en_US").split(".")[0].replace("_", "-")
+    if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", locale):
+        locale = "en-US"
+    with open(SHARE + "/autounattend.xml", encoding="utf-8") as f:
+        text = f.read()
+    fill = {"language": box["language"], "locale": locale, "keyboard": locale, "zone": zone(), "user": box["user"], "password": box["password"]}
+    for name, value in fill.items():
+        text = text.replace("{" + name + "}", escape(value))
+    text = text.replace("{key}", f"<Key>{escape(key)}</Key>" if key else "")
+    text = text.replace("{edition}", f"<InstallFrom><MetaData wcm:action=\"add\"><Key>/IMAGE/INDEX</Key><Value>{box['index']}</Value></MetaData></InstallFrom>\n          ")
+    files = {"autounattend.xml": text.encode()}
+    for name in ("first-start.ps1", "programs.ps1"):
+        with open(f"{SHARE}/{name}", "rb") as f:
+            files["maxos/" + name] = f.read().replace(b"\r", b"").replace(b"\n", b"\r\n")
+    return files
+
+
+def get_parts():
+    """Loads QEMU and what goes with it, about 10 MB, when the first Windows is made"""
+    names = missing()
+    if names:
+        import maxos_apps as apps
+        try:
+            if not apps.SOURCES["system"].ready():
+                apps.SOURCES["system"].refresh(lambda part, text: tell(part * 0.05, "Looking up what is needed"))
+            apps.as_admin(lambda part, text: tell(0.05 + part * 0.6, text), "install", *names)
+        except apps.Problem as problem:
+            raise Problem(str(problem)) from None
+    if missing():
+        raise Problem("Parts of the virtual machine could not be installed: " + ", ".join(missing()))
+
+
+def make(iso, options, key):
+    if config().get("ready"):
+        raise Problem("There is a Windows already. Delete it first if you want a new one.")
+    why = obstacle()
+    if why:
+        raise Problem(why)
+    key = key.strip().upper()
+    if key and not re.fullmatch(r"([A-Z0-9]{5}-){4}[A-Z0-9]{5}", key):
+        raise Problem("A product key has 25 letters and digits, like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.")
+    tell(0.0, "Looking at the disc")
+    found = look(iso)
+    wanted = options.get("edition")
+    choice = next((e for e in found if wanted in (e["name"], e["edition"], str(e["index"]))), None) if wanted else next((e for e in found if e["edition"] == "Professional"), found[0])
+    if not choice:
+        raise Problem(f"{wanted} is not on this disc.")
+    if shutil.disk_usage(HOME).free < 30 * GB:
+        raise Problem("Windows needs at least 30 GB of free space on the disk.")
+    get_parts()
+    tell(0.7, "Preparing the machine")
+    stop()
+    os.makedirs(BOX, mode=0o700, exist_ok=True)
+    os.chmod(BOX, 0o700)
+    # A disk image is rewritten in place. Copy-on-write would scatter it all over the disk.
+    subprocess.run(["chattr", "+C", BOX], stderr=subprocess.DEVNULL, check=False)
+    import secrets
+    letters = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    name = re.sub(r'["/\\\[\]:;|=,+*?<>@]', "", os.environ.get("USER") or "me")[:20]
+    box = {**sizes(), **{k: int(options[k]) for k in ("memory", "processors") if k in options}, "disk": int(options.get("disk", 128)), "idle": 10, "user": "MaxOS" if name.lower() in ("", "administrator", "guest") else name, "password": "".join(secrets.choice(letters) for _ in range(14)) + "7!",
+           "windows": "Windows 11" if choice["build"] >= 22000 else "Windows", "edition": choice["name"], "index": choice["index"], "language": choice["language"], "single": choice["single"], "iso": os.path.abspath(iso), "ready": False}
+    for old in ("disk.qcow2", "vars.fd"):
+        if os.path.exists(f"{BOX}/{old}"):
+            os.unlink(f"{BOX}/{old}")
+    shutil.rmtree(BOX + "/tpm", ignore_errors=True)
+    done = subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-o", "lazy_refcounts=on", BOX + "/disk.qcow2", f"{box['disk']}G"], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise Problem("The disk of the machine could not be made: " + done.stderr.strip())
+    shutil.copyfile(FIRMWARE % "VARS", BOX + "/vars.fd")
+    disc(BOX + "/answers.iso", answers(box, key))
+    save(BOX + "/config.json", box)
+    tell(0.9, "Starting the setup of Windows")
+    start()
+    tell(1, "Windows is being installed")
+
+
+# ---------------------------------------------------------------- the machine
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def command(box, port, setup):
+    threads = box["processors"]
+    fast = os.environ.get("MAXOS_WINVM_ACCEL") != "tcg"  # the tests run where there is no virtualization
+    # What Windows' own hypervisor offers its guests. It lets the clock and the processors rest.
+    hyperv = ",hv_relaxed=on,hv_vapic=on,hv_spinlocks=0x1fff,hv_vpindex=on,hv_runtime=on,hv_time=on,hv_synic=on,hv_stimer=on,hv_reset=on,hv_frequencies=on,hv_tlbflush=on,hv_ipi=on"
+    words = ["qemu-system-x86_64", "-name", "Windows,process=maxos-winvm-qemu", "-nodefaults", "-no-user-config", "-machine", "q35,vmport=off,smm=on" + (",accel=kvm" if fast else ",accel=tcg"), "-global", "driver=cfi.pflash01,property=secure,value=on",
+             "-cpu", "host" + hyperv + (",topoext=on" if "topoext" in flags() else "") if fast else "max", "-smp", f"{threads},sockets=1,cores={max(1, threads // 2 if threads % 2 == 0 else threads)},threads={2 if threads % 2 == 0 else 1}", "-m", f"{box['memory']}M",
+             "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE % 'CODE'}", "-drive", f"if=pflash,format=raw,file={BOX}/vars.fd",
+             "-chardev", f"socket,id=tpm,path={RUN}/tpm.sock", "-tpmdev", "emulator,id=tpm,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm",
+             "-drive", f"id=disk,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,cache=writeback,file={BOX}/disk.qcow2", "-device", "nvme,drive=disk,serial=maxos,bootindex=1",
+             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:3389", "-device", "e1000e,netdev=net", "-device", "VGA,edid=on,xres=1280,yres=800",
+             "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd", "-rtc", "base=localtime,driftfix=slew", "-global", "kvm-pit.lost_tick_policy=delay", "-global", "ICH9-LPC.disable_s3=1",
+             "-qmp", f"unix:{RUN}/qmp.sock,server=on,wait=off", "-qmp", f"unix:{RUN}/control.sock,server=on,wait=off", "-monitor", "none", "-serial", "none"]
+    if setup:
+        words += ["-drive", f"id=windows,if=none,media=cdrom,readonly=on,file={box['iso']}", "-device", "ide-cd,bus=ide.0,drive=windows,bootindex=2", "-drive", f"id=answers,if=none,media=cdrom,readonly=on,file={BOX}/answers.iso", "-device", "ide-cd,bus=ide.1,drive=answers"]
+    if setup or not box["single"]:
+        words += ["-display", "gtk,zoom-to-fit=on,show-menubar=off,window-close=off" if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY") else "none"]
+        if not setup:
+            words += ["-audiodev", "pa,id=sound", "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=sound"]
+    else:
+        words += ["-display", "none"]
+    return words
+
+
+class Control:
+    """QEMU's control channel. Each socket has room for one listener: the service has its own."""
+
+    def __init__(self, name="control.sock"):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.connect(f"{RUN}/{name}")
+        self.rest, self.waiting = b"", []
+        self.ask("qmp_capabilities")
+
+    def read(self, seconds):
+        """The messages that have arrived"""
+        if select.select([self.s], [], [], seconds)[0]:
+            got = self.s.recv(65536)
+            if not got:
+                raise OSError("The virtual machine is gone.")
+            self.rest += got
+        *lines, self.rest = self.rest.split(b"\n")
+        return [json.loads(x) for x in lines if x.strip()]
+
+    def ask(self, what, **arguments):
+        self.s.sendall(json.dumps({"execute": what, "arguments": arguments, "id": what}).encode() + b"\n")
+        for _ in range(50):
+            for message in self.read(0.2):
+                if "event" in message:
+                    self.waiting.append(message)
+                elif message.get("id") == what:
+                    return message.get("return")
+        raise OSError("The virtual machine does not answer.")
+
+    def events(self, seconds):
+        found, self.waiting = self.waiting, []
+        return found or [m for m in self.read(seconds) if "event" in m]
+
+
+def clients():
+    """Windows and desktops that are open right now"""
+    alive = []
+    for path in glob.glob(RUN + "/clients/*"):
+        try:
+            os.kill(int(os.path.basename(path)), 0)
+            alive.append(path)
+        except (OSError, ValueError):
+            os.unlink(path)
+    return alive
+
+
+def machine():
+    """Runs the virtual machine and looks after it until it is off. This is the service maxos-winvm."""
+    box = config()
+    setup = not box.get("ready")
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    os.makedirs(RUN + "/clients", exist_ok=True)
+    os.makedirs(BOX + "/tpm", mode=0o700, exist_ok=True)
+    for name in ("qmp.sock", "control.sock", "tpm.sock"):
+        if os.path.exists(f"{RUN}/{name}"):
+            os.unlink(f"{RUN}/{name}")
+    port = free_port()
+    state = {"pid": os.getpid(), "port": port, "state": "installing" if setup else "starting", "since": time.time()}
+
+    def note(what):
+        state["state"] = what
+        save(RUN + "/state.json", state)
+    note(state["state"])
+    subprocess.run(["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={BOX}/tpm", "--ctrl", f"type=unixio,path={RUN}/tpm.sock", "--terminate", "--daemon"], check=False)
+    qemu = subprocess.Popen(command(box, port, setup), stdin=subprocess.DEVNULL)
+    control, off, seen, menu = None, False, time.time(), 0
+    # The disc of Windows only starts when somebody presses a key in the first seconds
+    press = time.time() + 25 if setup and os.stat(BOX + "/disk.qcow2").st_blocks * 512 < 100 << 20 else 0
+    try:
+        while qemu.poll() is None:
+            if not control:
+                try:
+                    control = Control("qmp.sock")
+                except OSError:
+                    time.sleep(0.2)
+                    continue
+            try:
+                if press:
+                    disc_read = sum(d["stats"]["rd_bytes"] for d in control.ask("query-blockstats") or [] if d.get("device") == "windows")
+                    if disc_read > 40 << 20 or time.time() > press:
+                        press = 0
+                    else:
+                        control.ask("send-key", keys=[{"type": "qcode", "data": "ret"}])
+                for event in control.events(0.7 if press else 5):
+                    if event["event"] == "SHUTDOWN":
+                        off = event["data"].get("guest", False) and event["data"].get("reason") == "guest-shutdown"
+            except OSError:
+                break
+            if setup:
+                continue
+            if state["state"] == "starting" and (not box["single"] or answers_calls(box, port)):
+                note("running")
+            programs = BOX + "/programs.json"
+            if os.path.exists(programs) and os.stat(programs).st_mtime != menu:
+                menu = os.stat(programs).st_mtime
+                write_menu()
+            if clients() or not box["single"] or state["state"] == "starting":
+                seen = time.time()
+            elif box.get("idle", 10) and time.time() - seen > box.get("idle", 10) * 60 and state["state"] == "running":
+                note("stopping")
+                control.ask("system_powerdown")
+            elif state["state"] == "stopping" and time.time() - seen > box.get("idle", 10) * 60 + 180:
+                note("running")  # something in Windows does not want to end; try again later
+                seen = time.time()
+        qemu.wait()
+    finally:
+        for name in ("state.json", "qmp.sock", "control.sock", "tpm.sock"):
+            if os.path.exists(f"{RUN}/{name}"):
+                os.unlink(f"{RUN}/{name}")
+    if setup and off:
+        # The last thing the setup does is to switch Windows off
+        box = {**config(), "ready": True}
+        box.pop("iso", None)
+        save(BOX + "/config.json", box)
+        os.unlink(BOX + "/answers.iso")
+        write_menu()
+        subprocess.run(["notify-send", "-a", "MaxOS", "-i", "org.maxos.WindowsApps", "Windows is ready", "Programs that need it now open in windows of their own."], check=False)
+        waiting = load(BOX + "/next.json", None)
+        if waiting:
+            os.unlink(BOX + "/next.json")
+            subprocess.Popen(["systemd-run", "--user", "--quiet", "--collect", "maxos-winvm", "open", *waiting])
+    return qemu.returncode
+
+
+def start():
+    if running():
+        return
+    if not config():
+        raise Problem("There is no Windows on this computer yet.")
+    if missing():
+        get_parts()
+    why = obstacle() if os.environ.get("MAXOS_WINVM_ACCEL") != "tcg" else ""
+    if why:
+        raise Problem(why)
+    keep = [f"--setenv={n}={os.environ[n]}" for n in ("WAYLAND_DISPLAY", "DISPLAY", "MAXOS_WINVM_ACCEL", "MAXOS_WINVM_SHARE") if n in os.environ]
+    done = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit=maxos-winvm", "--description=Windows (virtual machine)", *keep, os.path.realpath(__file__), "machine"], capture_output=True, text=True, check=False)
+    for _ in range(50):
+        if running():
+            return
+        time.sleep(0.1)
+    raise Problem("The virtual machine did not start. " + (done.stderr.strip() or output("journalctl", "--user", "-u", "maxos-winvm", "-n", "3", "-o", "cat").strip()))
+
+
+def stop(wait=90):
+    now = running()
+    if not now:
+        return
+    try:
+        Control().ask("quit" if now["state"] == "installing" else "system_powerdown")
+    except OSError:
+        pass
+    end = time.time() + wait
+    while running():
+        if time.time() > end:
+            raise Problem("Windows is still busy and did not shut down. Open its desktop to see why.")
+        time.sleep(0.3)
+
+
+# ---------------------------------------------------------------- windows of Windows
+
+def client(box, port, *words, **options):
+    """The Remote Desktop client. The password goes through a pipe, so that nobody can read it in the list of programs."""
+    lines = [f"/v:127.0.0.1:{port}", f"/u:{box['user']}", f"/p:{box['password']}", "/cert:ignore", "/log-level:ERROR", *words]
+    process = subprocess.Popen(["xfreerdp3", "/args-from:stdin"], stdin=subprocess.PIPE, text=True, **options)
+    process.stdin.write("\n".join(lines) + "\n")
+    process.stdin.close()
+    return process
+
+
+def answers_calls(box, port):
+    """Does Windows accept a connection yet?"""
+    try:
+        return client(box, port, "+auth-only", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=20) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def connected(title):
+    """Starts Windows if that is needed, shows how it goes, and gives the port."""
+    box = config()
+    start()
+    now = running()
+    if now.get("state") == "running":
+        return box, now["port"]
+    dialog = subprocess.Popen(["maxos-dialog", "--icon", "org.maxos.WindowsApps", "--title", title, "--text", "Windows is starting.", "--progress"], stdin=subprocess.PIPE, text=True) if shutil.which("maxos-dialog") else None
+    try:
+        begin = time.time()
+        while running().get("state") == "starting":
+            if dialog and dialog.poll() is not None:
+                raise Problem("")  # somebody closed the window: they don't want it any more
+            if time.time() - begin > 240:
+                raise Problem("Windows did not answer. Open its desktop in the app Windows Apps to see why.")
+            if dialog:
+                try:
+                    dialog.stdin.write(f"{min(95, int(100 * (1 - 0.94 ** (time.time() - begin))))} Windows is starting\n")
+                    dialog.stdin.flush()
+                except OSError:
+                    pass
+            time.sleep(0.5)
+    finally:
+        if dialog and dialog.poll() is None:
+            dialog.terminate()
+    if running().get("state") != "running":
+        raise Problem("Windows has shut down again.")
+    return box, running()["port"]
+
+
+# What the client says when it could not connect; below 128 a window was simply closed
+TROUBLE = {**dict.fromkeys((131, 137, 141, 147), "Windows did not answer."), **dict.fromkeys((132, 134, 148, 149, 152, 154, 155, 159), "Windows did not accept your account. Was its password changed inside Windows?")}
+
+
+def show(words, title, name):
+    box, port = connected(title)
+    share = ["/drive:MaxOS," + HOME, "+clipboard", "/sound:sys:pulse", "/microphone:sys:pulse", "+printer", f"/wm-class:{name}", "/network:lan"]
+    process = client(box, port, *share, *words)
+    mark = f"{RUN}/clients/{process.pid}"
+    with open(mark, "w", encoding="ascii"):
+        pass
+    code = process.wait()
+    if os.path.exists(mark):
+        os.unlink(mark)
+    if code >= 128:
+        raise Problem(TROUBLE.get(code, f"The connection to Windows ended with an error ({code}). Open its desktop to see more."))
+    return 0
+
+
+def quoted(text):
+    return '"' + text.replace('"', '""') + '"'
+
+
+def windows_path(path):
+    """The name of a file of MaxOS inside Windows"""
+    full = os.path.abspath(path)
+    if not (full + "/").startswith(HOME + "/"):
+        raise Problem(f"Windows only sees the files in your home folder. Copy {os.path.basename(path)} there first.")
+    return "\\\\tsclient\\MaxOS" + full[len(HOME):].replace("/", "\\")
+
+
+def app(program, arguments, name, title):
+    """One program in windows of its own"""
+    # Setup files and documents are opened by the shell of Windows, which also asks for administrator rights
+    direct = program.lower().endswith(".exe") and not program.startswith("\\\\")
+    line = f"program:{quoted(program)},name:{quoted(title)}" + (f",cmd:{quoted(arguments)}" if arguments else "") if direct else "program:cmd.exe,name:" + quoted(title) + ",cmd:" + quoted(f'/c start "" "{program}"' + (" " + arguments if arguments else ""))
+    return show(["/app:" + line, "+span"], title, name)
+
+
+def open_file(path, arguments):
+    box = config()
+    if not box.get("ready"):
+        # Remember what was wanted. It opens when Windows is ready.
+        os.makedirs(BOX, mode=0o700, exist_ok=True)
+        save(BOX + "/next.json", [os.path.abspath(path), *arguments])
+        os.execvp("maxos-windows", ["maxos-windows", "--machine"])
+    if not box["single"]:
+        start()
+        raise Problem("This edition of Windows can't show single programs. Its whole desktop is open instead, and your files are in the network folder MaxOS.")
+    return app(windows_path(path), subprocess.list2cmdline(arguments), "windows-vm", os.path.basename(path))
+
+
+def run_program(ident):
+    known = next((p for p in load(BOX + "/programs.json", []) if p["id"] == ident), None)
+    if not known:
+        raise Problem("This program is not in Windows any more.")
+    return app(known["program"], known.get("arguments") or "", "windowsvm-" + ident, known["name"])
+
+
+# What "Open with" offers Windows for: programs, setup files and the documents of Office
+OPENS = ("application/x-msdownload application/x-ms-dos-executable application/vnd.microsoft.portable-executable application/x-msi application/msword application/vnd.ms-excel application/vnd.ms-powerpoint application/vnd.ms-publisher application/vnd.ms-access "
+         "application/vnd.openxmlformats-officedocument.wordprocessingml.document application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.openxmlformats-officedocument.presentationml.presentation application/vnd.ms-visio.drawing.main+xml").split()
+
+
+def write_menu():
+    """Entries in the Start menu of MaxOS for the programs inside Windows"""
+    known = load(BOX + "/programs.json", [])
+    os.makedirs(MENU, exist_ok=True)
+    wanted = {"windowsvm-open.desktop": f"[Desktop Entry]\nType=Application\nName=Windows\nComment=Opens it in the Windows virtual machine\nExec=maxos-winvm open %f\nIcon=org.maxos.WindowsApps\nNoDisplay=true\nMimeType={';'.join(OPENS)};\n"}
+    for p in known if isinstance(known, list) else [known]:
+        if not re.fullmatch(r"[0-9a-f]{12}", p.get("id", "")):
+            continue
+        name = re.sub(r"[\r\n]", " ", p["name"])
+        picture = f"{BOX}/icons/{p['id']}.png"
+        wanted[f"windowsvm-{p['id']}.desktop"] = (f"[Desktop Entry]\nType=Application\nName={name}\nComment=Runs in the Windows virtual machine\nExec=maxos-winvm run {p['id']}\n"
+                                                  f"Icon={picture if os.path.exists(picture) else 'org.maxos.WindowsApps'}\nStartupWMClass=windowsvm-{p['id']}\nCategories=X-Windows;\n")
+    for path in glob.glob(MENU + "/windowsvm-*.desktop"):
+        if os.path.basename(path) not in wanted:
+            os.unlink(path)
+    for name, text in wanted.items():
+        with open(f"{MENU}/{name}", "w", encoding="utf-8") as f:
+            f.write(text)
+    subprocess.run(["update-desktop-database", "-q", MENU], check=False)
+
+
+def delete():
+    if running():
+        try:
+            Control().ask("quit")
+        except OSError:
+            pass
+        for _ in range(100):
+            if not running():
+                break
+            time.sleep(0.1)
+    for path in glob.glob(MENU + "/windowsvm-*.desktop"):
+        os.unlink(path)
+    if os.path.isdir(BOX):
+        shutil.rmtree(BOX)
+
+
+def main(words):
+    as_json = "--json" in words
+    words = [w for w in words if w != "--json"] or ["help"]
+    what, rest = words[0], words[1:]
+    options = dict(w.split("=", 1) for w in rest if re.match(r"[a-z]+=", w))
+    if what == "status":
+        now = status()
+        if as_json:
+            say(now)
+        else:
+            print({"none": "There is no Windows on this computer yet.", "off": f"{now.get('edition', '')} is switched off.", "installing": "Windows is being installed.", "starting": "Windows is starting.", "running": f"{now.get('edition', '')} is running.", "stopping": "Windows is shutting down."}[now["state"]])
+            if now["obstacle"]:
+                print(now["obstacle"])
+    elif what == "look" and rest:
+        found = look(rest[0])
+        if as_json:
+            say(found)
+        else:
+            print("\n".join(f"{e['index']:>3}  {e['name']}  ({e['language']}, build {e['build']})" for e in found))
+    elif what == "make" and rest:
+        make(rest[0], options, "" if sys.stdin.isatty() else sys.stdin.readline())
+    elif what == "open" and rest:
+        return open_file(rest[0], rest[1:])
+    elif what == "run" and rest:
+        return run_program(rest[0])
+    elif what == "desktop":
+        box = config()
+        if not box.get("ready") or not box.get("single"):
+            return start()
+        return show(["+dynamic-resolution", "/size:1440x900", "/t:Windows"], "Windows", "org.maxos.WindowsApps")
+    elif what == "set":
+        box = config()
+        if not box:
+            raise Problem("There is no Windows on this computer yet.")
+        save(BOX + "/config.json", {**box, **{k: int(v) for k, v in options.items() if k in ("memory", "processors", "idle")}})
+    elif what == "machine":
+        return machine()
+    elif what in ("start", "stop", "delete"):
+        return globals()[what]()
+    else:
+        print(__doc__.strip())
+        return 0 if what in ("help", "--help", "-h") else 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Problem as problem:
+        if "--json" in sys.argv or len(sys.argv) > 1 and sys.argv[1] == "make":
+            say({"error": str(problem)})
+        elif str(problem) and not sys.stderr.isatty() and shutil.which("maxos-dialog") and os.environ.get("WAYLAND_DISPLAY"):
+            subprocess.run(["maxos-dialog", "--icon", "org.maxos.WindowsApps", "--title", "Windows", "--text", str(problem), "--button", "ok:OK"], stdout=subprocess.DEVNULL, check=False)
+        print(str(problem), file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)

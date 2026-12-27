@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Action
+Name=Share in the network…
+Icon=document-share
+Profiles=folder;
+
+[X-Action-Profile folder]
+MimeTypes=inode/directory;
+Schemes=file;
+SelectionCount==1
+Exec=maxos-settings sharing %f

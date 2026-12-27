@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=MaxOS
+Comment=The MaxOS desktop
+Exec=/usr/bin/maxos-session
+Type=Application
+DesktopNames=MaxOS

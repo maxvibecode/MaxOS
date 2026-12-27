@@ -1,0 +1,7 @@
+[Unit]
+Description=Brings the Start menu in line with the Windows programs
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/maxos-wine watch
+Nice=10

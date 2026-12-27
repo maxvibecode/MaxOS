@@ -1,0 +1,4 @@
+# "Show in folder" of other programs, also when no window of Files is open
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/bin/env MAXOS_FOR_ONE=1 /usr/bin/pcmanfm-qt --profile=default --daemon-mode

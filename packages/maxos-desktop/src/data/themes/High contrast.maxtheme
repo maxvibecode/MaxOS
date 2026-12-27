@@ -1,0 +1,30 @@
+{
+ "format": 1,
+ "name": "High contrast",
+ "colors": {
+  "accent": "#ffe14d",
+  "accent2": "#4de1ff",
+  "base": "#000000",
+  "text": "#ffffff"
+ },
+ "glass": {
+  "blur": "off",
+  "opacity": 1.0
+ },
+ "corners": 4,
+ "shadow": {
+  "size": 0
+ },
+ "wallpaper": {
+  "file": "graphite"
+ },
+ "fonts": {
+  "size": 15
+ },
+ "cursor": {
+  "size": 32
+ },
+ "animations": {
+  "enabled": false
+ }
+}

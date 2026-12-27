@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = configure ]; then
+	mkdir -p /etc/maxos/firewall.d
+	if [ -z "$2" ]; then
+		systemctl --no-reload preset-all >/dev/null 2>&1 || true
+		systemctl --no-reload --global preset-all >/dev/null 2>&1 || true
+	fi
+fi

@@ -1,0 +1,8 @@
+[Unit]
+Description=Update MaxOS now
+ConditionKernelCommandLine=!boot=live
+OnFailure=maxos-update-repair.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/maxos-update at-once

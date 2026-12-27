@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Disks
+Comment=Look at drives, format and check them
+Icon=org.maxos.Disks
+Exec=gnome-disks
+Categories=System;
+Keywords=drive;partition;format;disk management;usb;iso;
+Terminal=false
+StartupWMClass=gnome-disks

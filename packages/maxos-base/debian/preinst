@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+	for f in /etc/issue /etc/issue.net; do
+		dpkg-divert --package maxos-base --add --no-rename --divert "$f.debian" "$f" >/dev/null
+	done
+fi

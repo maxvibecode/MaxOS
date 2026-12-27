@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs the Windows version of a command, for scripts:   win find "text" file.txt
+# At the prompt the terminal sees "win" by itself and passes the line on as it was typed.
+[ $# = 0 ] && exec /usr/lib/maxos/wincmd -c help
+name=$1
+shift
+exec /usr/lib/maxos/winbin/"$name" "$@"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Finish putting an update in place
+ConditionKernelCommandLine=|maxos.update
+ConditionKernelCommandLine=|maxos.undo
+RequiresMountsFor=/boot /var/lib/maxos/updates
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/maxos-update finish
+
+[Install]
+WantedBy=multi-user.target

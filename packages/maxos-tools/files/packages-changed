@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs after every dpkg (dpkg-changed.conf). Inside a copy that gets an update nothing is to do.
+if [ -n "${MAXOS_COPY:-}" ] || [ ! -d /run/systemd/system ]; then exit 0; fi
+if [ -e /boot/next ]; then /usr/bin/maxos-update stale; fi
+exit 0

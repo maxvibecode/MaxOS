@@ -1,0 +1,79 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts the MaxOS desktop for the person who signed in.
+config=${XDG_CONFIG_HOME:-$HOME/.config}/maxos
+
+# Language and formats chosen in Settings, else the ones of the system
+if [ -r /etc/default/locale ]; then . /etc/default/locale; fi
+if [ -r "$config/locale" ]; then . "$config/locale"; fi
+export LANG="${LANG:-C.UTF-8}"
+for name in LC_TIME LC_NUMERIC LC_MONETARY LC_MEASUREMENT LC_PAPER LC_MESSAGES LANGUAGE; do
+	eval "value=\${$name:-}"
+	if [ -n "$value" ]; then export "$name=$value"; fi
+done
+# Keyboard of the system; the person's own choice in the window manager's settings wins
+if [ -r /etc/default/keyboard ]; then
+	. /etc/default/keyboard
+	export XKB_DEFAULT_LAYOUT="${XKBLAYOUT:-us}" XKB_DEFAULT_VARIANT="${XKBVARIANT:-}"
+fi
+
+export XDG_CURRENT_DESKTOP=MaxOS XDG_SESSION_DESKTOP=maxos XDG_SESSION_TYPE=wayland
+export QT_QPA_PLATFORM="wayland;xcb" QT_WAYLAND_DISABLE_WINDOWDECORATION=1 QT_QPA_PLATFORMTHEME=maxos
+export MOZ_ENABLE_WAYLAND=1 MOZ_DBUS_REMOTE=1 ELECTRON_OZONE_PLATFORM_HINT=auto GTK_USE_PORTAL=1
+export _JAVA_AWT_WM_NONREPARENTING=1
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+if [ -r /etc/profile.d/maxos-terminal.sh ]; then . /etc/profile.d/maxos-terminal.sh; fi
+XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+for folder in /var/lib/flatpak/exports/share "$HOME/.local/share/flatpak/exports/share" /usr/share/maxos/overrides; do
+	case ":$XDG_DATA_DIRS:" in *":$folder:"*) ;; *) XDG_DATA_DIRS=$folder:$XDG_DATA_DIRS ;; esac
+done
+export XDG_DATA_DIRS
+
+profile=$(sed -n 's/.*"profile" *: *"\([a-z]*\)".*/\1/p' "$config/settings.json" 2>/dev/null)
+case $profile in lite | balanced | full) ;; *) profile=$(cat /run/maxos/profile 2>/dev/null) ;; esac
+if grep -q 'maxos\.profile=lite' /proc/cmdline; then profile=lite MAXOS_PROFILE=lite; export MAXOS_PROFILE; fi
+
+# What a desktop leaves behind that did not end in good order
+if [ -e "$XDG_RUNTIME_DIR/maxos-ready" ]; then
+	systemctl --user stop maxos-session.target graphical-session.target
+	rm -f "$XDG_RUNTIME_DIR/maxos-ready"
+fi
+
+start() { # PROGRAM DEFAULT-SETTINGS
+	# The window manager only ever reads the folder it started with. It has to be the person's
+	# own from the first time on, or nothing they change takes effect before the next sign-in.
+	settings=$config/wm
+	if [ ! -e "$settings/rc.xml" ]; then
+		mkdir -p "$config" && cp -rT "$2" "$settings"
+		if [ ! -s "$settings/rc.xml" ]; then settings=$2; fi # no room left on the disk
+	fi
+	systemd-cat --identifier=maxwm "$1" -C "$settings" -s /usr/lib/maxos/session-start
+	code=$?
+	# Signing in again right away must not find the old desktop still running
+	systemctl --user stop maxos-session.target graphical-session.target
+	rm -f "$XDG_RUNTIME_DIR/maxos-ready"
+	return $code
+}
+
+if [ "$profile" != lite ]; then
+	began=$(date +%s)
+	# Without a graphics card the glass can still be drawn by the processor, if
+	# someone asks for it
+	WLR_RENDERER_ALLOW_SOFTWARE=1 start maxwm /usr/share/maxos/wm && exit
+	# The graphics driver did not work: fall back to the simple one
+	if [ $(($(date +%s) - began)) -gt 20 ]; then exit 1; fi
+fi
+
+# Lite draws with the graphics card where there is one: it uses little more memory and lets
+# programs and games use the card as well. Without one the processor draws.
+case $(sed -n 's/^renderer=//p' /run/maxos/hardware 2>/dev/null) in
+'' | none | *llvmpipe* | *softpipe* | *swrast*) ;;
+*)
+	if ! grep -q 'maxos\.profile=lite' /proc/cmdline; then
+		began=$(date +%s)
+		WLR_RENDERER=gles2 start maxwm-lite /usr/share/maxos/wm-lite && exit
+		if [ $(($(date +%s) - began)) -gt 20 ]; then exit 1; fi
+	fi
+	;;
+esac
+WLR_RENDERER=pixman start maxwm-lite /usr/share/maxos/wm-lite

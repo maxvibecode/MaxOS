@@ -1,0 +1,230 @@
+#!/usr/bin/python3 -S
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opens files, folders, addresses and commands the way people type them.
+
+  maxos-open FILE...         open with the program that belongs to it
+  maxos-open --run LINE      what the Run box does: also programs and Windows names
+  maxos-open --choose FILE   ask which program to use
+"""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_paths as paths  # noqa: E402
+
+# Names Windows users know, and what does the same here
+NAMES = {
+    "notepad": "maxos-app org.maxos.TextEditor", "write": "maxos-app org.maxos.TextEditor", "calc": "maxos-calculator", "calculator": "maxos-calculator",
+    "explorer": "maxos-files", "files": "maxos-files", "taskmgr": "maxos-taskmanager", "resmon": "maxos-taskmanager performance", "perfmon": "maxos-taskmanager performance",
+    "services.msc": "maxos-taskmanager services", "cmd": "maxos-terminal", "powershell": "maxos-terminal", "pwsh": "maxos-terminal", "wt": "maxos-terminal", "bash": "maxos-terminal",
+    "control": "maxos-settings", "settings": "maxos-settings", "msconfig": "maxos-settings startup", "devmgmt.msc": "maxos-settings about", "hdwwiz.cpl": "maxos-settings about",
+    "diskmgmt.msc": "gnome-disks", "diskpart": "gnome-disks", "appwiz.cpl": "maxos-settings apps", "optionalfeatures": "maxos-store", "ncpa.cpl": "maxos-settings network",
+    "inetcpl.cpl": "maxos-settings network", "desk.cpl": "maxos-settings display", "mmsys.cpl": "maxos-settings sound", "main.cpl": "maxos-settings mouse", "powercfg.cpl": "maxos-settings power",
+    "timedate.cpl": "maxos-settings time", "intl.cpl": "maxos-settings language", "firewall.cpl": "maxos-settings security", "wf.msc": "maxos-settings security", "wscui.cpl": "maxos-settings security",
+    "sysdm.cpl": "maxos-settings about", "msinfo32": "maxos-settings about", "dxdiag": "maxos-settings about", "winver": "maxos-settings about", "rstrui": "maxos-settings restore",
+    "cleanmgr": "maxos-settings storage", "dfrgui": "maxos-settings storage", "wuapp": "maxos-settings update", "netplwiz": "maxos-settings accounts", "lusrmgr.msc": "maxos-settings accounts",
+    "snippingtool": "maxos-screenshot", "screenclip": "maxos-screenshot", "osk": "maxos-settings accessibility", "magnify": "maxos-settings accessibility", "utilman": "maxos-settings accessibility",
+    "mstsc": "maxos-remote", "regedit": "maxos-wine regedit", "wmplayer": "maxos-player", "mspaint": "maxos-app org.maxos.Photos", "charmap": "maxos-shell emoji", "eventvwr": "maxos-terminal -e journalctl -b -p warning",
+    "eventvwr.msc": "maxos-terminal -e journalctl -b -p warning", "taskschd.msc": "maxos-terminal -e systemctl --user list-timers --all", "fonts": "maxos-settings fonts", "printers": "maxos-settings printers",
+    "store": "maxos-store", "lock": "maxos-shell do lock",
+}
+SETTINGS = {"windowsupdate": "update", "appsfeatures": "apps", "defaultapps": "defaults", "startupapps": "startup", "personalization": "themes", "personalization-background": "wallpaper",
+            "colors": "colors", "taskbar": "taskbar", "personalization-start": "start", "fonts": "fonts", "nightlight": "display", "display": "display", "sound": "sound",
+            "notifications": "notifications", "powersleep": "power", "batterysaver": "power", "storagesense": "storage", "multitasking": "multitasking", "about": "about",
+            "network": "network", "network-wifi": "network", "network-vpn": "network", "bluetooth": "bluetooth", "printers": "printers", "mousetouchpad": "mouse", "keyboard": "keyboard",
+            "yourinfo": "accounts", "otherusers": "accounts", "signinoptions": "accounts", "dateandtime": "time", "regionlanguage": "language", "easeofaccess": "accessibility",
+            "windowsdefender": "security", "privacy": "security", "recovery": "restore"}
+FOLDERS = {"downloads": "DOWNLOAD", "desktop": "DESKTOP", "personal": "DOCUMENTS", "documents": "DOCUMENTS", "my pictures": "PICTURES", "my music": "MUSIC", "my video": "VIDEOS"}
+
+
+def start(*command):
+    os.execvp(command[0], command)
+
+
+def app(name, *files):
+    """Starts an app by the name of its .desktop file."""
+    dirs = [os.environ.get("XDG_DATA_HOME") or paths.HOME + "/.local/share", *(os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")]
+    for folder in dirs:
+        file = f"{folder}/applications/{name}.desktop"
+        if os.path.exists(file):
+            start("gio", "launch", file, *files)
+    sys.exit(1)
+
+
+def open_file(path):
+    small = path.lower()
+    if small.endswith((".exe", ".msi", ".lnk")):
+        start("maxos-wine", "open", path)
+    if small.endswith((".bat", ".cmd", ".ps1")) or (small.endswith(".sh") and os.path.isfile(path)):
+        start("maxos-terminal", "--stay", "-e", "maxsh", path)
+    if small.endswith(".appimage"):
+        start("app", "open", path)
+    if small.endswith((".deb", ".flatpakref", ".flatpak")):
+        start("maxos-store", "--install", path)
+    if os.path.isdir(path) or path.startswith(("smb://", "trash://", "computer://", "network://", "sftp://", "ftp://", "mtp://")):
+        start("maxos-files", path)
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        with open(path, "rb") as f:
+            if f.read(4) == b"\x7fELF":
+                start(os.path.abspath(path))
+    start("gio", "open", path)
+
+
+def choose(path):
+    import json
+    mime = subprocess.run(["xdg-mime", "query", "filetype", path], capture_output=True, text=True).stdout.strip()
+    found, names = [], subprocess.run(["gio", "mime", mime], capture_output=True, text=True).stdout
+    for name in dict.fromkeys(re.findall(r"[\w.+-]+(?= ?\.desktop|\.desktop)", names)):
+        name = name.removesuffix(".desktop")
+        for folder in [paths.HOME + "/.local/share", *(os.environ.get("XDG_DATA_DIRS") or "/usr/share").split(":")]:
+            try:
+                with open(f"{folder}/applications/{name}.desktop", encoding="utf-8") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            title = re.search(r"(?m)^Name=(.*)$", text)
+            if title and not re.search(r"(?m)^Hidden=true", text):
+                found += ["--list", f"{name}:{title[1]}"]
+            break
+    if not found:
+        start("maxos-dialog", "--title", "No app opens this file yet", "--text", "Look for one in the App Store.", "--button", "ok:OK")
+    answer = subprocess.run(["maxos-dialog", "--title", "Open with", "--text", os.path.basename(path), "--button", "open:Open", "--button", "always:Always use this one",
+                             "--button", "no:Cancel", *found], capture_output=True, text=True).stdout.split("\n")
+    if answer[0] in ("open", "always") and len(answer) > 1:
+        if answer[0] == "always" and mime:
+            subprocess.run(["xdg-mime", "default", answer[1] + ".desktop", mime], check=False)
+        app(answer[1], path)
+
+
+def compress(files):
+    """Packs files and folders into a ZIP file beside them, with the name of the first one"""
+    folder, name = os.path.split(os.path.abspath(files[0]))
+    if not os.path.isdir(files[0]):
+        name = os.path.splitext(name)[0]
+    if not os.access(folder, os.W_OK):
+        folder = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True).stdout.strip() or paths.HOME
+    target, number = f"{folder}/{name}.zip", 2
+    while os.path.exists(target):
+        target, number = f"{folder}/{name} ({number}).zip", number + 1
+    start("lxqt-archiver", "--add-to=" + target, *files)
+
+
+def split(line):
+    """The words of a line. In a line with a Windows path, a backslash belongs to the path."""
+    try:
+        if not re.search(r"""(^|[\s"'=,])([A-Za-z]:|\\)\\""", line):
+            return shlex.split(line)
+        words = shlex.shlex(line, posix=True)
+        words.escape, words.commenters, words.whitespace_split = "", "", True
+        return list(words)
+    except ValueError:  # a quote without its partner
+        return line.split()
+
+
+def run(line):
+    line = line.strip()
+    small = line.lower()
+    if re.match(r"^[a-z][a-z0-9+.-]+://", small) or small.startswith("mailto:"):
+        start("xdg-open", line)
+    if small.startswith("ms-settings:"):
+        page = small[12:]
+        start("maxos-settings", *([SETTINGS[page]] if page in SETTINGS else []))
+    if small.startswith("shell:"):
+        name = small[6:]
+        start("maxos-files", paths.HOME + "/.config/autostart" if name == "startup" else "/usr/share/applications" if name == "appsfolder" else paths.folder(FOLDERS.get(name, "DOCUMENTS")))
+    if re.match(r"^www\.|^[\w-]+(\.[\w-]+)*\.(com|org|net|de|io|dev|uk|eu|gov|edu|info|app|co|ch|at|fr|es|it|nl|pl)(/\S*)?$", small) and not os.path.exists(line):
+        start("xdg-open", "https://" + line)
+
+    # A path: Windows or Linux, with spaces or without
+    plain = os.path.expanduser(line.strip('"'))
+    if paths.is_windows(plain):
+        path = paths.reachable(paths.to_unix(plain)) if not plain.startswith("\\\\") else paths.to_unix(plain)
+        if path.startswith("smb://") or os.path.exists(path):
+            open_file(path)
+    if ("/" in plain or plain in (".", "..", "~")) and os.path.exists(plain):
+        open_file(os.path.abspath(plain))
+
+    words = split(line)
+    if not words:
+        sys.exit(1)
+    name = words[0].lower().removesuffix(".exe")
+    rest = [paths.to_unix(w) if paths.is_windows(w) else os.path.expanduser(w) for w in words[1:]]
+    if name in NAMES:
+        command = NAMES[name].split()
+        if command[0] == "maxos-app":
+            app(command[1], *rest)
+        if name == "explorer" and rest and rest[0].lower().startswith("/select,"):
+            file = " ".join(rest)[8:].strip()
+            start("maxos-shell", "do", "showfile:" + (paths.to_unix(file) if paths.is_windows(file) else file))
+        if name in ("cmd", "powershell", "pwsh", "bash", "wt") and rest:
+            start("maxos-terminal", "--stay", "-e", "maxsh", "-c", re.sub(r"(?i)^\S+\s+(/[ck]\s+|-command\s+|-c\s+)?", "", line))
+        start(*command, *rest)
+    if shutil.which(words[0]):
+        # Programs with a window just start; anything else gets a terminal
+        path = shutil.which(words[0])
+        if graphical(path):
+            start(words[0], *rest)
+        start("maxos-terminal", "--stay", "-e", "maxsh", "-c", line)
+    found = find_app(line)
+    if found:
+        app(found)
+    if len(words) > 1 or re.match(r"^[a-z]+-[a-z]+$", name):  # Get-Process and the like
+        start("maxos-terminal", "--stay", "-e", "maxsh", "-c", line)
+    sys.exit(1)
+
+
+def desktop_files():
+    for folder in [paths.HOME + "/.local/share", *(os.environ.get("XDG_DATA_DIRS") or "/usr/share").split(":")]:
+        try:
+            names = os.listdir(folder + "/applications")
+        except OSError:
+            continue
+        for name in names:
+            if name.endswith(".desktop"):
+                try:
+                    with open(f"{folder}/applications/{name}", encoding="utf-8", errors="replace") as f:
+                        yield name[:-8], f.read(6000)
+                except OSError:
+                    continue
+
+
+def graphical(path):
+    base = os.path.basename(path)
+    return base.startswith("maxos-") or any(re.search(rf"(?m)^Exec=(\S*/)?{re.escape(base)}(\s|$)", text) and "Terminal=true" not in text for _, text in desktop_files())
+
+
+def find_app(words):
+    """An app by the name it has in the Start menu."""
+    small, near = words.lower(), None
+    for name, text in desktop_files():
+        title = re.search(r"(?m)^Name=(.*)$", text)
+        if not title or re.search(r"(?m)^(Hidden|NoDisplay)=true", text):
+            continue
+        if title[1].lower() == small:
+            return name
+        if title[1].lower().startswith(small) and len(small) > 2:
+            near = near or name
+    return near
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--run":
+        run(" ".join(sys.argv[2:]))
+    elif len(sys.argv) > 2 and sys.argv[1] == "--zip":
+        compress(sys.argv[2:])
+    elif len(sys.argv) > 2 and sys.argv[1] == "--choose":
+        choose(os.path.abspath(sys.argv[2]))
+    elif len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
+        for file in sys.argv[2:]:
+            subprocess.Popen([sys.argv[0], file])
+        target = sys.argv[1]
+        if target.startswith("file://"):
+            from urllib.parse import unquote
+            target = unquote(target[7:])
+        open_file(paths.to_unix(target) if paths.is_windows(target) else target)
+    else:
+        print(__doc__)

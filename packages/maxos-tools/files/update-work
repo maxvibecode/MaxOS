@@ -1,0 +1,420 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The heavy steps of an update, each in a process of its own that maxos-update can pause.
+Tells how far it is as JSON lines; the last line is the result.
+
+  update-work refresh                 loads new lists of packages
+  update-work plan [security|major]   what there is to do (reads what to leave alone from stdin)
+  update-work fetch PLAN SPEED        downloads it, with at most SPEED KB per second (0: no limit)
+These run inside the copy (update-inside):
+  update-work major NEXT              from now on the packages of the next version of MaxOS
+  update-work install PLAN            installs it
+  update-work check [KNOWN]           is it complete, and does it start? "check here" looks at the running system
+"""
+import fnmatch
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_apt
+from maxos_system import fail, progress, read, run, settings, show, write
+
+COPY = bool(os.environ.get("MAXOS_COPY"))
+PACKAGES = "/var/cache/apt/archives/" if COPY else "/var/lib/maxos/updates/packages/"
+SYSTEM = "/usr/share/maxos/system-packages"  # what this version of MaxOS consists of
+NAMES = (("linux-image", "Linux kernel"), ("linux-headers", "Linux kernel, parts for drivers"), ("firmware-", "Firmware for devices"), ("firefox-esr", "Firefox"), ("maxos-desktop", "MaxOS desktop"),
+         ("maxos-wm", "MaxOS windows and glass"), ("maxos-wine", "Windows app support"), ("maxos-powershell", "PowerShell"), ("maxos-artwork", "Pictures and icons of MaxOS"), ("maxos-release", "MaxOS, new version"), ("maxos-base", "MaxOS foundation"), ("maxos-session", "MaxOS desktop start"),
+         ("maxos-hardware", "MaxOS hardware support"), ("maxos-terminal", "MaxOS terminal"), ("maxos-portal", "Screen sharing"), ("maxos-apps", "MaxOS app settings"), ("maxos-", "MaxOS system tools"),
+         ("mesa-", "Graphics drivers"), ("libgl1-mesa", "Graphics drivers"), ("libgbm1", "Graphics drivers"), ("libegl-mesa", "Graphics drivers"), ("libglx-mesa", "Graphics drivers"), ("nvidia-", "NVIDIA graphics driver"),
+         ("libnvidia-", "NVIDIA graphics driver"), ("libc6", "System library"), ("libc-bin", "System library"), ("openssl", "Encryption"), ("libssl", "Encryption"), ("systemd", "Start and services"),
+         ("network-manager", "Network"), ("wpasupplicant", "Wi-Fi"), ("bluez", "Bluetooth"), ("pipewire", "Sound"), ("libpipewire", "Sound"), ("cups", "Printing"), ("grub-", "Boot loader"), ("shim-", "Boot loader"))
+
+
+def title(package, version):
+    found = next((t for n, t in NAMES if package.shortname.startswith(n)), None)
+    return found or version.summary or package.shortname
+
+
+def quiet_config():
+    import apt_pkg
+    apt_pkg.config.set("Dir::Log::Terminal", "")
+    if not COPY:
+        apt_pkg.config.set("Dir::Cache::archives", PACKAGES)
+    return apt_pkg
+
+
+# ---------------------------------------------------------------- What is new
+
+def refresh():
+    sources()
+    with maxos_apt.loading():
+        load_lists()
+
+
+def sources():
+    """The two sources that MaxOS lives on are put back when they were deleted. Without them there would be no updates any more, and
+    nobody would notice. Mirrors and further sources are everybody's own business."""
+    run("/usr/lib/maxos/update-sources", check=False)
+    code = settings("/etc/os-release").get("DEBIAN_CODENAME", "")
+    files = [*glob.glob("/etc/apt/sources.list.d/*.sources"), *glob.glob("/etc/apt/sources.list.d/*.list"), "/etc/apt/sources.list"]
+    suites = " ".join(line for file in files for line in read(file).splitlines() if re.match(r"deb\s|Suites:", line)).split()
+    if code and not {code, code + "-security"} <= set(suites):
+        write("/etc/apt/sources.list.d/debian.sources", read("/usr/share/maxos/debian.sources").replace("CODENAME", code))
+
+
+def load_lists():
+    env = {**os.environ, "LC_ALL": "C.UTF-8"}
+    process = subprocess.Popen(["apt-get", "update", "-q", "-o", "APT::Status-Fd=1"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+    good, bad, speed, furthest = set(), set(), 0, 0.0
+    for line in process.stdout:
+        if line.startswith("dlstatus:"):
+            part = float(line.split(":")[2] or 0) / 100
+            if part > furthest:
+                furthest = part
+                progress(part, "Looking for updates")
+            continue
+        print(line, end="", file=sys.stderr)
+        if found := re.match(r"(Hit|Get|Err):\d+ (\S+) (\S+) (InRelease|Release)", line):
+            (bad if found[1] == "Err" else good).add(f"{found[2]} {found[3]}")
+        elif found := re.search(r"(?:W: Failed to fetch|E: The repository .*?)\s*'?(https?://\S+)", line):
+            bad.add(found[1])
+        elif found := re.search(r"Fetched .*\(([\d,.]+) (k|M)?B/s\)", line):
+            speed = float(found[1].replace(",", "")) * {"k": 1, "M": 1000}.get(found[2], 0.001)
+    process.wait()
+    # One source that is gone or broken must not keep the others from working
+    show({"bad": sorted(bad)[:8], "speed": round(speed), "reached": bool(good)})
+
+
+def news_of(cache):
+    """What the project says along with its newest version: what to leave alone, what is new, what comes next"""
+    package = cache["maxos-release"] if "maxos-release" in cache else None
+    try:
+        return json.loads(package.candidate.record.get("MaxOS-News", "{}")) if package and package.candidate else {}
+    except ValueError:
+        return {}
+
+
+def leave_alone(cache, rules):
+    """Keeps packages at their version: {"name, pattern or src:source": {"from": version, "until": day}}.
+    With "only" it is just that version, otherwise also what comes after it."""
+    import apt_pkg
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    for pattern, rule in rules.items():
+        if rule.get("until", "9999") < today:
+            continue
+        for p in [p for p in cache if p.is_installed and p.candidate and p.candidate > p.installed]:
+            if p.candidate.source_name != pattern[4:] if pattern.startswith("src:") else not fnmatch.fnmatchcase(p.shortname, pattern):
+                continue
+            order = {v: apt_pkg.version_compare(v.source_version, rule["from"]) for v in p.versions}
+            good = [v for v in p.versions if v > p.installed and v.policy_priority >= p.candidate.policy_priority and (order[v] < 0 or rule.get("only") and order[v] > 0)]
+            p.candidate = max(good, default=p.installed)
+
+
+def is_security(version):
+    return any("security" in (o.label + o.archive + o.site).lower() for o in version.origins) or "yes" in (version.record.get("MaxOS-Security", "") or "")
+
+
+def group(source):
+    """Which part of the system a package belongs to. When an update fails, the likely ones are left out first."""
+    for name, pattern in (("kernel", r"linux(-signed.*|-base)?|firmware-.*|dkms|nvidia-.*|broadcom.*|initramfs-tools"), ("graphics", r"mesa|libdrm|wayland|libglvnd|xwayland|libva|vulkan.*"),
+                          ("start", r"systemd|dbus|greetd|grub.*|shim.*|btrfs-progs|cryptsetup|plymouth|pam|util-linux|glibc|network-manager"), ("maxos", r"maxos-.*")):
+        if re.fullmatch(pattern, source):
+            return name
+    return ""
+
+
+def plan(kind):
+    quiet_config()
+    import apt
+    rules = json.loads(sys.stdin.read() or "{}")
+    cache = apt.Cache()
+    news = news_of(cache)
+    rules = {**news.get("hold", {}), **rules}
+    before, after = set(read(SYSTEM).split()), set(news.get("packages", []))
+    dropped = before - after if after else set()
+    base = (set(read("/usr/share/maxos/base-packages").split()) | before) - dropped
+    left = []
+
+    def lost(allowed=()):
+        return [p.shortname for p in cache.get_changes() if p.marked_delete and p.shortname not in allowed and (p.shortname in base or not p.is_auto_installed) and not replaced(cache, p)]
+    leave_alone(cache, rules)
+    if kind == "security":
+        with cache.actiongroup():
+            for p in [p for p in cache if p.is_upgradable and is_security(p.candidate)]:
+                p.mark_upgrade()
+    else:
+        cache.upgrade(dist_upgrade=True)
+        left = lost()
+        if cache.broken_count or left and kind != "major" or [n for n in left if n in base]:
+            # The big solution would take something away. The careful one never does.
+            cache.clear()
+            leave_alone(cache, rules)
+            cache.upgrade(dist_upgrade=False)
+        # Parts that are new in MaxOS come along, and parts it no longer needs go, unless an app needs them
+        for name in sorted(after - before):
+            if name in cache and not cache[name].is_installed:
+                cache[name].mark_install(from_user=True)
+        for name in sorted(dropped):
+            if name in cache and cache[name].is_installed and not cache[name].marked_delete:
+                known = set(lost(dropped))
+                cache[name].mark_delete(purge=True)
+                if set(lost(dropped)) - known or cache.broken_count:
+                    cache[name].mark_keep()
+    changes = cache.get_changes()
+    packages, gone = [], [p.name for p in changes if p.marked_delete]
+    for p in changes:
+        if p.marked_delete or not p.candidate:
+            continue
+        v = p.candidate
+        packages.append({"name": p.name, "title": title(p, v), "old": p.installed.version if p.installed else "", "new": v.version, "size": v.size, "security": is_security(v), "source": v.source_name,
+                         "source_version": v.source_version, "group": group(v.source_name), "auto": p.is_auto_installed if p.is_installed else p.shortname not in after, "takes": v.installed_size})
+    if kind != "security" and packages:  # old kernels and libraries that nothing needs any more
+        gone += [p.name for p in cache if p.is_auto_removable and not p.marked_delete and p.shortname not in base]
+    show({"packages": sorted(packages, key=lambda u: (not u["security"], u["title"].lower(), u["name"])), "gone": sorted(set(gone)), "left": left, "download": cache.required_download,
+          "news": {k: news.get(k) for k in ("version", "notes", "performance", "next") if news.get(k)}})
+
+
+def replaced(cache, package):
+    """A package may go when a new one takes its place under another name."""
+    for other in cache.get_changes():
+        if other.marked_delete or other.candidate is None:
+            continue
+        for kind in ("Replaces", "Provides"):
+            if re.search(rf"(^|[ ,]){re.escape(package.shortname)}($|[ ,(])", other.candidate.record.get(kind, "") or ""):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- Download
+
+def mark(cache, wanted):
+    with cache.actiongroup():
+        for p in wanted["packages"]:
+            package = cache[p["name"]]
+            package.candidate = package.versions[p["new"]]
+            package.mark_install(auto_fix=False, auto_inst=False, from_user=not p["auto"])
+        for name in wanted["gone"]:
+            if name in cache and cache[name].is_installed:
+                cache[name].mark_delete(auto_fix=False, purge=True)
+    if cache.broken_count:
+        fail("These updates don't fit together: " + ", ".join(p.name for p in cache if p.is_now_broken or p.is_inst_broken)[:300])
+
+
+def fixes(path, name, old):
+    """The security holes a package closes, from its list of changes"""
+    import apt_inst
+    import apt_pkg
+    import gzip
+    try:
+        data = apt_inst.DebFile(path).data
+        for file in (f"usr/share/doc/{name}/changelog.Debian.gz", f"usr/share/doc/{name}/changelog.gz"):
+            try:
+                text = gzip.decompress(data.extractdata(file)).decode(errors="replace")
+                break
+            except (LookupError, OSError):
+                continue
+        else:
+            return []
+    except (SystemError, apt_pkg.Error, OSError):
+        return []
+    found = []
+    for entry in re.split(r"(?m)^(?=\S+ \([^)]+\) )", text):
+        head = re.match(r"\S+ \(([^)]+)\)", entry)
+        if head and old and apt_pkg.version_compare(head[1], old) <= 0:
+            break
+        found += re.findall(r"CVE-\d{4}-\d+", entry)
+    return list(dict.fromkeys(found))
+
+
+def fetch(path, speed):
+    apt_pkg = quiet_config()
+    import apt
+    import apt.progress.base
+    os.makedirs(PACKAGES + "partial", exist_ok=True)
+    # The programs that talk to the internet run without rights and may only write here
+    shutil.chown(PACKAGES + "partial", "_apt", "root")
+    os.chmod(PACKAGES + "partial", 0o700)
+    if speed:
+        for kind in ("http", "https"):
+            apt_pkg.config.set(f"Acquire::{kind}::Dl-Limit", str(speed))
+    wanted = json.loads(read(path))
+    last = 0.0
+
+    class Progress(apt.progress.base.AcquireProgress):
+        def pulse(self, owner):
+            nonlocal last
+            if time.monotonic() - last > 0.5 and self.total_bytes:
+                last = time.monotonic()
+                show({"part": round(self.current_bytes / self.total_bytes, 4), "text": "Downloading", "done": int(self.current_bytes), "all": int(self.total_bytes), "speed": int(self.current_cps)})
+            return True
+    cache = apt.Cache()
+    mark(cache, wanted)
+    try:
+        cache.fetch_archives(Progress())
+    except (apt.cache.FetchFailedException, apt.cache.UntrustedException, SystemError, apt_pkg.Error) as error:
+        fail(str(error).strip()[:600])
+    found = {}
+    for p in wanted["packages"]:
+        if p["security"]:
+            v = cache[p["name"]].versions[p["new"]]
+            file = f"{PACKAGES}{cache[p['name']].shortname}_{v.version.replace(':', '%3a')}_{v.architecture}.deb"
+            if holes := fixes(file, cache[p["name"]].shortname, p["old"]):
+                found[p["name"]] = holes
+    show({"fixes": found})
+
+
+# ---------------------------------------------------------------- Inside the copy
+
+def major(path):
+    """The next version of MaxOS, usually with the next version of Debian: {"major": 2, "debian": ["trixie", "forky"]}"""
+    following = json.loads(read(path))
+    old, new = following["debian"]
+    for file in glob.glob("/etc/apt/sources.list.d/*.sources") + glob.glob("/etc/apt/sources.list.d/*.list") + ["/etc/apt/sources.list"]:
+        text = read(file)
+        if "debian.org" in text:
+            write(file, re.sub(rf"\b{old}\b", new, text))
+        elif os.path.basename(file) != "maxos.sources" and text.strip():
+            # Archives of others are made for the Debian of before
+            os.rename(file, file + ".before-upgrade")
+    for file in glob.glob("/etc/apt/preferences.d/*"):
+        write(file, re.sub(rf"\b{old}\b", new, read(file)))
+    if not run("/usr/lib/maxos/update-sources", "--major", str(following["major"]), check=False) and not os.path.exists("/etc/apt/sources.list.d/maxos.sources"):
+        fail("This system has no source for MaxOS.")
+    result = subprocess.run(["apt-get", "update", "-q"], stdout=2, check=False)
+    if result.returncode:
+        fail("The packages of the next version can't be reached.")
+    show({"done": True})
+
+
+def install(path):
+    apt_pkg = quiet_config()
+    import apt
+    import apt.progress.base
+    for option in ("--force-confdef", "--force-confold"):
+        apt_pkg.config.set("DPkg::Options::", option)
+    wanted = json.loads(read(path))
+    errors = []
+
+    class Install(apt.progress.base.InstallProgress):
+        def status_change(self, pkg, percent, status):
+            progress(percent / 100, f"Installing {pkg}" if pkg and pkg != "dpkg-exec" else "Installing")
+
+        def error(self, pkg, errormsg):
+            errors.append(f"{pkg}: {errormsg}")
+
+        def fork(self):
+            """dpkg writes to the log, and only our own lines go to maxos-update"""
+            pid = os.fork()
+            if pid == 0:
+                os.dup2(2, 1)
+            return pid
+    cache = apt.Cache()
+    mark(cache, wanted)
+    try:
+        cache.commit(apt.progress.base.AcquireProgress(), Install())
+    except (apt.cache.LockFailedException, SystemError, apt_pkg.Error, OSError) as error:
+        errors.append(str(error))
+    if errors or subprocess.run(["dpkg", "--configure", "-a"], stdout=2, check=False).returncode:
+        fail("; ".join(errors)[:600] or "A package could not be set up.")
+    show({"done": True})
+
+
+# Programs that have to start, or the computer can't be used. The code each one gives when all is well.
+STARTS = [("/usr/lib/systemd/systemd", "--version"), ("bash", "--version"), ("python3", "-c", "import apt, cairo, json"), ("NetworkManager", "--version"), ("pipewire", "--version"), ("wireplumber", "--version"),
+          ("Xwayland", "-version"), ("flatpak", "--version"), ("btrfs", "--version"), ("cryptsetup", "--version"), ("grub-mkconfig", "--version"), ("sudo", "--version"), ("wine", "--version"), ("udevadm", "--version"),
+          ("apt-get", "check"), ("fc-list", "--version"), ("maxos-restore", "--help")]
+
+
+def check(path=""):
+    """Everything that can be found out before the computer starts with it. PATH names problems that
+    the running system has as well; they are no reason to refuse an update. "here" collects those."""
+    here, known = path == "here", set() if path in ("", "here") else set(json.loads(read(path)))
+    found = []
+
+    def wrong(name, text, suspect="", details=""):
+        if name in known:
+            return
+        print(f"{name}: {text}\n{details}", file=sys.stderr)
+        found.append(name)
+        if not here:
+            show({"problem": text, "suspect": suspect})
+            sys.exit(1)
+    progress(0.05, "Checking the update")
+    if said := run("dpkg", "--audit", check=False).strip():
+        wrong("audit", "A package is not complete: " + said.splitlines()[0], details=said)
+    versions = [f.removeprefix("/boot/vmlinuz-") for f in glob.glob("/boot/vmlinuz-*")]
+    if not versions:
+        wrong("kernel", "There is no kernel.", "kernel")
+    kernel = (run("linux-version", "sort", "--reverse", *versions).split() or [""])[0]
+    initrd = f"/boot/initrd.img-{kernel}"
+    listed = run("lsinitramfs", initrd, check=False) if os.path.exists(initrd) else ""
+    built_in = read(f"/usr/lib/modules/{kernel}/modules.builtin")
+    missing = [w for w in ("scripts/local-premount/maxos-restore", "/btrfs.ko", "/nvme.ko", "/ahci.ko", "bin/btrfs", "/dm-crypt.ko") if w not in listed and not (w.endswith(".ko") and w in built_in)]
+    if missing:
+        wrong("initrd", f"The start file of kernel {kernel} is not complete.", "kernel", ", ".join(missing))
+    # Drivers that are built on this computer: a new kernel without them would start without graphics or Wi-Fi
+    lines = run("dkms", "status", check=False).splitlines() if os.path.exists("/usr/sbin/dkms") else []
+    for module in {line.split("/")[0].split(",")[0].strip() for line in lines} - {""}:
+        if not any(line.startswith(module) and kernel in line and "installed" in line for line in lines):
+            wrong("driver " + module, f"The driver {module} could not be built for kernel {kernel}.", "kernel", "\n".join(lines))
+    for n, words in enumerate(STARTS):
+        progress(0.1 + 0.3 * n / len(STARTS), "Checking the update")
+        result = subprocess.run(["timeout", "30", *words], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", check=False)
+        if result.returncode not in (0, 1 if words[0] in ("Xwayland", "fc-list") else 0) or "error while loading shared libraries" in result.stderr:
+            wrong("start " + words[0], f"{os.path.basename(words[0])} does not start.", details=result.stderr + result.stdout)
+    for lost in libraries():
+        wrong("library " + lost, "A part is missing: " + lost)
+    for n, kind in enumerate(("lite", "glass")):
+        progress(0.6 + 0.2 * n, "Trying the new desktop")
+        result = subprocess.run(["/usr/lib/maxos/update-rehearse", kind], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", check=False)
+        if result.returncode:
+            wrong("desktop " + kind, "The new desktop does not start on this computer.", "graphics" if kind == "glass" else "maxos", result.stdout + result.stderr)
+    show({"kernel": kernel, "found": found})
+
+
+def libraries():
+    """Programs whose libraries are gone or don't fit"""
+    files = [f for pattern in ("/usr/libexec/maxos/*", "/usr/bin/*", "/usr/sbin/*", "/usr/lib/systemd/systemd-*", "/usr/lib/x86_64-linux-gnu/qt6/plugins/*/*.so") for f in glob.glob(pattern) if not os.path.islink(f)]
+    programs = []
+    for f in files:
+        try:
+            with open(f, "rb") as file:
+                if file.read(5) == b"\x7fELF\x02":
+                    programs.append(f)
+        except OSError:
+            continue
+    lost = []
+    for start in range(0, len(programs), 60):
+        said = subprocess.run(["ldd", *programs[start:start + 60]], capture_output=True, text=True, errors="replace", check=False).stdout
+        name = ""
+        for line in said.splitlines():
+            if not line.startswith("\t"):
+                name = line.rstrip(":")
+            elif "not found" in line:
+                lost.append(f"{os.path.basename(name)}: {line.strip()}")
+    return lost
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what == "refresh":
+        refresh()
+    elif what == "plan":
+        plan((sys.argv[2:] or [""])[0])
+    elif what == "major" and len(sys.argv) == 3:
+        major(sys.argv[2])
+    elif what == "fetch" and len(sys.argv) == 4:
+        fetch(sys.argv[2], int(sys.argv[3]))
+    elif what == "install" and len(sys.argv) == 3:
+        install(sys.argv[2])
+    elif what == "check":
+        check(*sys.argv[2:3])
+    else:
+        fail(__doc__, 2)

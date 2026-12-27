@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The desktop or sign-in screen is up, so this start was a good one. The boot menu
+# stays hidden next time.
+[ -e /boot/grub/grubenv ] || exit 0
+[ ! -e /boot/trial.json ] || exit 0 # after an update "maxos-update watch" looks closer
+for try in $(seq 90); do
+	if ls /run/user/*/maxos-ready >/dev/null 2>&1 && pgrep -x 'maxwm|maxwm-lite' >/dev/null; then
+		grub-editenv /boot/grub/grubenv unset maxos_started
+		sync /boot/grub/grubenv # or a power cut soon after would show the menu for no reason
+		exit 0
+	fi
+	sleep 2
+done

@@ -1,0 +1,38 @@
+# Locale, time and defaults shared by the live session and installed systems.
+sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+printf 'LANG=en_US.UTF-8\n' > /etc/default/locale
+ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
+systemctl --no-reload preset-all
+# "preset-all" skips this one because its service is masked. It opens a network port for scanners.
+systemctl --no-reload preset saned.socket
+systemctl --no-reload --global preset-all
+systemctl set-default graphical.target
+systemctl mask systemd-networkd-wait-online.service
+
+# The start screen
+mkdir -p /etc/plymouth
+printf '[Daemon]\nTheme=maxos\nShowDelay=0\nDeviceTimeout=0.05\n' > /etc/plymouth/plymouthd.conf
+
+# Little helpers that would start with every desktop. MaxOS shows printers, disks
+# and drives itself, and gnome-keyring starts at sign-in.
+rm -f /etc/xdg/autostart/print-applet.desktop /etc/xdg/autostart/lxqt-desktop.desktop \
+	/etc/xdg/autostart/org.gnome.SettingsDaemon.DiskUtilityNotify.desktop /etc/xdg/autostart/gnome-keyring-*.desktop \
+	/etc/xdg/autostart/xdg-user-dirs.desktop
+# Programs for people who don't see the screen start this over D-Bus when they need it
+rm -f /etc/xdg/autostart/at-spi-dbus-bus.desktop
+
+# Parallel ports load their driver when they exist; cups-filters would load it everywhere
+rm -f /etc/modules-load.d/cups-filters.conf
+
+# Caches that systemd would otherwise rebuild at the first start, which takes
+# seconds from a USB drive
+ldconfig
+journalctl --update-catalog
+# The compressed image keeps times in whole seconds. The font cache compares them to the
+# nanosecond, so round them first, or every new account scans all fonts for three seconds.
+find /usr/share/fonts /usr/local/share/fonts -type d | while read -r folder; do
+	touch -d "@$(stat -c %Y "$folder")" "$folder"
+done
+fc-cache -sf
+touch /etc/.updated /var/.updated

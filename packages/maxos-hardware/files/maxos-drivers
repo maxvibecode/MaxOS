@@ -1,0 +1,159 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Shows what this computer is made of, which drivers it uses and what it can do for games.
+
+  maxos-drivers                 overview
+  maxos-drivers install         install the driver MaxOS suggests
+  maxos-drivers remove NAME     go back to the built-in driver (nvidia, broadcom)
+  maxos-drivers --json          everything, for Settings and scripts"""
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_machine as machine
+
+ADMIN = "/usr/lib/maxos/drivers-admin"
+CODE = "/var/lib/maxos/secure-boot-code"
+OFFERS = {
+    "nvidia-current": {"title": "NVIDIA's driver", "maker": "NVIDIA", "download": 280, "note": "Closed software from NVIDIA under its own licence, downloaded from NVIDIA", "link": "https://www.nvidia.com/en-us/drivers/nvidia-license/linux/"},
+    "nvidia-580": {"title": "NVIDIA's driver 580", "maker": "NVIDIA", "download": 350, "note": "Closed software from NVIDIA under its own licence, downloaded from NVIDIA. This is the last series for this card.", "link": "https://www.nvidia.com/en-us/drivers/nvidia-license/linux/"},
+    "broadcom": {"title": "Broadcom's Wi-Fi driver", "maker": "Broadcom", "download": 130, "note": "Closed software from Broadcom under its own licence, downloaded from Debian", "link": "https://packages.debian.org/trixie/broadcom-sta-dkms"},
+}
+MODES = {"dxvk": "yes", "dxvk1": "yes, with the version for older cards", "opengl": "older games, through OpenGL", "vkd3d-proton": "yes", "vkd3d": "simple programs only", "none": "no"}
+
+
+def chosen(name, otherwise):
+    """What somebody chose in Settings > Games."""
+    try:
+        with open(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "maxos/settings.json"), encoding="utf-8") as f:
+            settings = json.load(f)
+        games = settings.get("games")
+        return games.get(name, otherwise) if isinstance(games, dict) else settings.get("games." + name, otherwise)
+    except (OSError, ValueError, AttributeError):
+        return otherwise
+
+
+def key(facts):
+    """Whether the firmware still has to learn the key of an installed driver."""
+    code = machine.read(CODE)
+    if not code or not facts["secure_boot"]:
+        return None
+    try:
+        known = subprocess.run(["mokutil", "--test-key", "/var/lib/dkms/mok.pub"], capture_output=True, text=True, check=False).stdout
+    except OSError:
+        known = ""
+    return None if "already enrolled" in known else code
+
+
+def everything():
+    path = os.environ.get("MAXOS_MACHINE")  # another computer, for tests
+    facts = json.loads(machine.read(path)) if path else machine.facts()
+    return {
+        "computer": {**facts["cpu"], **{k: facts[k] for k in ("memory", "firmware", "secure_boot", "laptop", "profile", "renderer", "speed", "live")}},
+        "devices": machine.drivers(facts), "games": machine.games(facts, chosen("card", "auto")), "offers": OFFERS, "code": key(facts),
+    }
+
+
+def overview(all_):
+    bold, dim, off = ("\033[1m", "\033[2m", "\033[0m") if sys.stdout.isatty() else ("", "", "")
+    c, g = all_["computer"], all_["games"]
+    print(f"{bold}This computer{off}")
+    print(f"  Processor   {c['name']}, {c['cores']} cores, {c['threads']} threads {dim}(x86-64-v{c['level']}){off}")
+    print(f"  Memory      {c['memory'] / 1024:.0f} GB")
+    print(f"  Start       {'UEFI, Secure Boot ' + ('on' if c['secure_boot'] else 'off') if c['firmware'] == 'uefi' else 'BIOS'}")
+    print(f"  Profile     {c['profile'].capitalize()}")
+    print(f"\n{bold}Drivers{off}")
+    marks = {"good": "✓", "better": "↑", "basic": "–", "missing": "✗"}
+    for d in all_["devices"]:
+        print(f"  {marks[d['state']]} {d['name']}  {dim}{d['driver'] or 'no driver'}{off}\n    {d['text']}")
+        if d["offer"]:
+            print(f"    Install it with:  {bold}maxos-drivers install{off}")
+    if not all_["devices"]:
+        print("  No graphics card was found.")
+    print(f"\n{bold}Games{off}")
+    print(f"  Card           {g['card_name'] or 'none'}")
+    print(f"  DirectX 8–11   {MODES[g['direct3d']['11']]}")
+    print(f"  DirectX 12     {MODES[g['direct3d']['12']]}")
+    for line in g["limits"]:
+        print(f"  • {line}")
+    if all_["code"]:
+        print(f"\n{bold}One step is left{off}\n{explain(all_['code'])}")
+
+
+def explain(code):
+    return ("  Secure Boot is on, so the computer asks once whether it may trust the new driver.\n"
+            "  1. Restart. A blue screen appears: press a key.\n"
+            "  2. Choose “Enroll MOK”, then “Continue”, then “Yes”.\n"
+            f"  3. Type this code:  {code[:4]} {code[4:]}  (without the space)\n"
+            "  4. Choose “Reboot”.\n"
+            "  If you miss the screen, nothing breaks: the built-in driver stays in use.")
+
+
+def admin(action, what, as_json):
+    command = [ADMIN, action, what]
+    if os.geteuid():
+        command = [*(["pkexec"] if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY") else ["sudo"]), *command]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    result, last = {}, ""
+    for line in process.stdout:
+        if as_json:
+            print(line, end="", flush=True)
+        try:
+            said = json.loads(line)
+        except ValueError:
+            continue
+        if said.get("done"):
+            result = said
+        elif not as_json and said.get("text") != last:
+            last = said.get("text")
+            print(f"  {last}")
+    if process.wait() or as_json:
+        return process.returncode
+    if result.get("code"):
+        print(explain(result["code"]))
+    elif result.get("restart"):
+        print("  Done. Restart the computer to use the driver.")
+    else:
+        print("  Done.")
+    return 0
+
+
+def main(words):
+    as_json = "--json" in words
+    words = [w for w in words if w not in ("--json", "--yes")]
+    if words and words[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if not words or words[0] in ("status", "show", "list"):
+        all_ = everything()
+        print(json.dumps(all_, ensure_ascii=False)) if as_json else overview(all_)
+        return 0
+    if words[0] == "environment":  # for maxos-game
+        for name, value in machine.environment(machine.facts(), chosen("card", "auto")).items():
+            print(f"{name}={value}")
+        if chosen("overlay", False):
+            print("overlay")
+        return 0
+    if words[0] == "remove" and len(words) == 2 and words[1] in ("nvidia", "broadcom"):
+        return admin("remove", words[1], as_json)
+    if words[0] == "install" and len(words) <= 2:
+        offered = [d["offer"] for d in everything()["devices"] if d["offer"]]
+        what = words[1] if len(words) == 2 else offered[0] if offered else None
+        if what in ("nvidia", None):
+            what = next((o for o in offered if what is None or o.startswith("nvidia")), None)
+        if what not in OFFERS:
+            print("This computer already uses the best drivers." if len(words) == 1 else "There is no such driver for this computer.", file=sys.stderr)
+            return 0 if len(words) == 1 else 1
+        if not as_json:
+            print(f"{OFFERS[what]['title']}: {OFFERS[what]['note']}. About {OFFERS[what]['download']} MB.")
+        return admin("install", what, as_json)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+try:
+    sys.exit(main(sys.argv[1:]))
+except KeyboardInterrupt:
+    sys.exit(130)

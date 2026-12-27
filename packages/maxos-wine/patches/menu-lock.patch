@@ -1,0 +1,60 @@
+win32u: don't hold the lock of a menu while the program is asked for the size of its entries
+
+Programs with self-drawn menus, such as dark ones, get WM_MEASUREITEM when the menu bar is laid out.
+Since October 2026 GetMenuItemRect and MenuItemFromPoint lay it out while they hold the lock, and the
+check in send_message stops the program: MPC-HC never showed its window.
+
+A program's own background brush (SetMenuInfo) now colors the menu bar too, as in Windows. The empty
+part of a dark menu bar stayed white.
+
+--- a/dlls/win32u/menu.c	2026-12-26 13:34:19.478853590 -0800
++++ b/dlls/win32u/menu.c	2026-12-26 13:34:19.510427145 -0800
+@@ -844,6 +844,10 @@
+     if (!rect)
+         return FALSE;
+ 
++    /* The program may be asked for the size of its entries, which must not happen while the menu is locked */
++    if ((menu = unsafe_menu_ptr( handle )) && menu->hWnd)
++        update_invalid_menu_bar_layout( menu, menu->hWnd );
++
+     if (!(menu = find_menu_item( handle, item, MF_BYPOSITION, &pos )))
+         return FALSE;
+ 
+@@ -854,8 +858,6 @@
+         return FALSE;
+     }
+ 
+-    update_invalid_menu_bar_layout( menu, menu->hWnd );
+-
+     *rect = menu->items[pos].rect;
+     OffsetRect( rect, menu->items_rect.left, menu->items_rect.top );
+ 
+@@ -1603,6 +1605,9 @@
+     struct menu *menu;
+     UINT pos;
+ 
++    if ((menu = unsafe_menu_ptr( handle )) && menu->hWnd)
++        update_invalid_menu_bar_layout( menu, menu->hWnd );
++
+     if (!(menu = grab_menu_ptr(handle))) return -1;
+     if (find_item_by_coords( menu, pt, &pos ) != ht_item) pos = -1;
+     release_menu_ptr(menu);
+@@ -2541,7 +2546,7 @@
+         }
+     }
+     else
+-        fill_rect( hdc, &rect, get_sys_color_brush(bkgnd) );
++        fill_rect( hdc, &rect, menu->hbrBack ? menu->hbrBack : get_sys_color_brush(bkgnd) );
+ 
+     NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
+ 
+@@ -2786,7 +2791,8 @@
+ 
+     rect->bottom = rect->top + menu->Height;
+ 
+-    fill_rect( hdc, rect, get_sys_color_brush( flat_menu ? COLOR_MENUBAR : COLOR_MENU ));
++    /* As in Windows, a brush set with SetMenuInfo also colors the bar */
++    fill_rect( hdc, rect, menu->hbrBack ? menu->hbrBack : get_sys_color_brush( flat_menu ? COLOR_MENUBAR : COLOR_MENU ));
+ 
+     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_3DFACE ));
+     NtGdiMoveTo( hdc, rect->left, rect->bottom, NULL );

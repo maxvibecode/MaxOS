@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = configure ] && [ -e /etc/skel/.bashrc ] && ! grep -q maxsh.bash /etc/skel/.bashrc; then
+	# New accounts: every Bash knows the Windows commands, also the one inside a code editor
+	cat >>/etc/skel/.bashrc <<-'LINES'
+
+		# MaxOS: PowerShell and Command Prompt lines, and the prompt with folder and branch
+		if [ -r /usr/share/maxos/shell/maxsh.bash ]; then . /usr/share/maxos/shell/maxsh.bash; fi
+	LINES
+fi

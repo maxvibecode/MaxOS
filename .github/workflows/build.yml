@@ -1,0 +1,152 @@
+# Builds, tests and publishes MaxOS by itself: after a change of the source, and every day in case
+# there is something newer of what MaxOS builds itself (Wine, DXVK, the window manager ...).
+# docs/UPDATES.md explains it. The work is in tools/, so it can be tried on any computer.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build it even if nothing has changed
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # No action for this: git works the same way for years
+  SOURCE: git init -q . && git fetch -q --depth 1 ${{ github.server_url }}/${{ github.repository }} ${{ github.sha }} && git checkout -q FETCH_HEAD
+  CHANGES: if [ -e changes.tgz ]; then tar xzf changes.tgz && rm changes.tgz; fi
+
+jobs:
+  look:
+    name: Is there something new?
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      build: ${{ steps.look.outputs.build }}
+      number: ${{ steps.look.outputs.number }}
+      iso: ${{ steps.look.outputs.iso }}
+    steps:
+      - run: eval "$SOURCE"
+      - id: look
+        run: python3 tools/pipeline.py look $OPTIONS
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPTIONS: ${{ github.event_name == 'pull_request' && '--no-upstream' || '' }} ${{ inputs.force && '--force' || '' }}
+      - run: tar czf changes.tgz VERSION build/sources.list release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: changes
+          path: changes.tgz
+
+  build:
+    name: Build
+    needs: look
+    if: needs.look.outputs.build == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      MAXOS_BUILD: ${{ needs.look.outputs.number }}
+    steps:
+      - run: eval "$SOURCE"
+      - uses: actions/download-artifact@v8
+        with:
+          name: changes
+      - run: eval "$CHANGES"
+      - name: Room on this machine of GitHub's
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /mnt
+      - run: bash tools/ci.sh outside packages
+      - run: bash tools/ci.sh outside image
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built
+          path: |
+            out/*.iso
+            out/MaxOS-USB-Maker*
+            out/packages
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+
+  test:
+    name: Test
+    needs: [look, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [install, update, last, measure]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      MAXOS_BUILD: ${{ needs.look.outputs.number }}
+    steps:
+      - run: eval "$SOURCE"
+      - uses: actions/download-artifact@v8
+        with:
+          name: changes
+      - run: eval "$CHANGES"
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: out
+      - run: bash tools/ci.sh outside ${{ matrix.step }}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-${{ matrix.step }}
+          path: |
+            out/test
+            out/test-update
+            out/idle
+            out/measured.json
+            release/news.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish
+    needs: [look, build, test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release # only this one, and only on main, has the key
+    permissions:
+      contents: write
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - run: eval "$SOURCE"
+      - uses: actions/download-artifact@v8
+        with:
+          name: changes
+      - run: eval "$CHANGES"
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: out
+      - uses: actions/download-artifact@v8 # what got better goes into the news of this version
+        with:
+          name: test-measure
+      - run: bash tools/ci.sh publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAXOS_SIGNING_KEY: ${{ secrets.MAXOS_SIGNING_KEY }}
+          MAXOS_BUILD: ${{ needs.look.outputs.number }}
+          MAXOS_ISO: ${{ needs.look.outputs.iso }}

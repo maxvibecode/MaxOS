@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Text Editor
+Comment=Write and change plain text
+Icon=org.maxos.TextEditor
+Exec=featherpad %F
+Categories=Utility;TextEditor;
+Keywords=notepad;notes;write;code;
+Terminal=false
+StartupWMClass=featherpad
+MimeType=text/plain;text/markdown;text/x-log;application/json;application/x-shellscript;text/x-python;text/x-csrc;text/css;text/csv;application/xml;

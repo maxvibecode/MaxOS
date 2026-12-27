@@ -1,0 +1,19 @@
+{
+	"taskbar": {
+		"pinned": ["org.maxos.Files", "firefox-esr", "org.maxos.Store", "org.maxos.Terminal", "org.maxos.Settings"],
+		"pager": true,
+		"taskview": true,
+		"allDisplays": true,
+		"trayIcons": 4
+	},
+	"start": {
+		"pinned": ["firefox-esr", "org.maxos.Files", "org.maxos.Store", "org.maxos.Settings", "org.maxos.Terminal", "org.maxos.Photos",
+			"org.maxos.Video", "org.maxos.TextEditor", "org.maxos.Calculator", "org.maxos.TaskManager", "org.maxos.WindowsApps",
+			"org.maxos.RemoteDesktop", "org.maxos.Archive", "org.maxos.Disks", "org.maxos.Printers", "org.maxos.Screenshot",
+			"org.maxos.Installer", "org.maxos.Welcome"]
+	},
+	"desktop": { "computer": true, "trash": true, "files": true, "iconSize": 48 },
+	"sounds": { "on": true },
+	"clipboard": { "history": true },
+	"power": { "lock": true }
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MaxOS theme
+Comment=Shows a theme and uses it
+Exec=maxos-settings themes %f
+Icon=org.maxos.Settings
+NoDisplay=true
+MimeType=application/x-maxtheme;

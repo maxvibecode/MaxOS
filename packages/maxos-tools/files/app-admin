@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The part of "app" that needs administrator rights: packages of Debian. Started through
+pkexec, which asks for a password (org.maxos.admin.policy). Tells its progress as JSON lines."""
+import os
+import re
+import shutil
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_apt import apt, fresh, refresh
+from maxos_system import fail, progress, run
+
+caller = int(os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or 0)
+NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+")
+# Without these MaxOS does not start or can't be used
+KEEP = re.compile(r"maxos-.*|linux-image-amd64|grub-.*|shim-signed|systemd.*|network-manager|sudo|bash|firmware-.*|initramfs-tools|dpkg|apt|libc6")
+
+
+def packages(names):
+    if not names or not all(NAME.fullmatch(n) for n in names):
+        fail("That is not the name of a package.")
+    return names
+
+
+def install(*names):
+    names = packages(names)
+    apt(["install", *names], f"Installing {names[0]}", fresh())
+
+
+def install_file(path):
+    """A .deb that somebody downloaded. It is read with that person's rights, then kept where nobody can change it."""
+    folder = "/var/cache/maxos-app"
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, mode=0o755)
+    target = folder + "/app.deb"
+    os.seteuid(caller)
+    try:
+        source = open(path, "rb")
+    except OSError:
+        fail("The file can't be read.")
+    finally:
+        os.seteuid(0)
+    with source, open(target, "wb") as f:
+        shutil.copyfileobj(source, f)
+    kind = run("dpkg-deb", "-f", target, "Architecture", quiet=True).strip()
+    if kind not in ("amd64", "all"):
+        fail(f"This app is for another kind of processor ({kind}).")
+    name = run("dpkg-deb", "-f", target, "Package").strip()
+    apt(["install", "--allow-downgrades", target], f"Installing {name}", fresh())
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def remove(*names):
+    names = packages(names)
+    plan = run("apt-get", "-s", "remove", "--auto-remove", *names, quiet=True)
+    lost = [n for n in re.findall(r"(?m)^Remv (\S+)", plan) if KEEP.fullmatch(n)]
+    if lost:
+        others = [n for n in lost if n not in names]
+        fail(f"{names[0]} is a part of MaxOS and can't be removed." + (f" {', '.join(others[:3])} would go as well." if others else ""))
+    apt(["remove", "--auto-remove", *names], f"Removing {names[0]}")
+
+
+def update(*names):
+    os.execv("/usr/bin/maxos-update", ["maxos-update", "install", *packages(names)])
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        fail("app does this by itself. Use:  app install NAME")
+    actions = {"install": install, "remove": remove, "update": update, "refresh": refresh, "install-file": install_file}
+    if len(sys.argv) < 2 or sys.argv[1] not in actions or (sys.argv[1] == "install-file" and len(sys.argv) != 3):
+        fail("Unknown action.", 2)
+    actions[sys.argv[1]](*sys.argv[2:])
+    progress(1, "Done")

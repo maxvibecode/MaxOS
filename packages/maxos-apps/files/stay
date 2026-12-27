@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs a command and keeps the terminal open, so that its output can be read.
+line=$*
+printf '\033]0;%s\007' "${line#maxsh -c }" # the title of the window
+"$@"
+code=$?
+if [ $code -ne 0 ]; then printf '\n\033[33mThe command ended with error %s.\033[0m' "$code"; fi
+printf '\n\033[2mPress Enter to close this window\033[0m '
+read -r _
+exit $code

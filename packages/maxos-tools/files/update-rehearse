@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts the desktop of this system without a screen, as a guest without rights, and waits until it
+# has drawn itself. maxos-update does this in the copy with a new update, before anybody uses it.
+#   update-rehearse lite|glass
+kind=$1
+# Without 3D the glass is drawn by the processor, and that can't be tried without a screen
+if [ "$kind" != lite ] && grep -qx renderer=none /run/maxos/hardware 2>/dev/null; then exit 0; fi
+# NVIDIA's programs only work with the module of exactly their version, and that one comes with the restart
+if [ "$kind" != lite ] && [ -e /proc/driver/nvidia/version ]; then
+	version=$(dpkg-query -W -f '${Version}' nvidia-driver-libs 2>/dev/null)
+	if ! grep -qF " ${version%%-*} " /proc/driver/nvidia/version; then exit 0; fi
+fi
+home=$(mktemp -d /tmp/rehearsal.XXXXXX) || exit 1
+mkdir -p "$home/run" /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
+chown -R nobody:nogroup "$home"
+chmod 700 "$home/run"
+# The groups that may use the graphics card, as a signed-in person may
+groups=$(getent group render video | cut -d: -f3 | paste -sd,)
+case $kind in
+lite) window=maxwm-lite renderer=pixman settings=/usr/share/maxos/wm-lite profile=lite ;;
+*) window=maxwm renderer=gles2 settings=/usr/share/maxos/wm profile=full ;;
+esac
+cat >"$home/start" <<END
+maxos-shell >"$home/shell.log" 2>&1 &
+shell=\$!
+tries=0
+while [ \$tries -lt 300 ]; do
+	if [ -e "$home/run/maxos-ready" ]; then sleep 1; kill -0 \$shell && : >"$home/fine"; break; fi
+	kill -0 \$shell || break
+	if grep -q 'failed test' "$home/window.log"; then break; fi # this card can't draw without a screen
+	tries=\$((tries + 1))
+	sleep 0.1
+done
+kill \$LABWC_PID
+END
+cd "$home" || exit 1
+timeout 60 setpriv --reuid=65534 --regid=65534 --groups "$groups" --no-new-privs -- env -i HOME="$home" XDG_RUNTIME_DIR="$home/run" PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_CURRENT_DESKTOP=MaxOS \
+	XDG_DATA_DIRS=/usr/share MAXOS_PROFILE=$profile QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=maxos GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 QT_FORCE_STDERR_LOGGING=1 \
+	WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=$renderer WLR_RENDERER_ALLOW_SOFTWARE=1 \
+	dbus-run-session -- "$window" -C "$settings" -s "sh $home/start" >"$home/window.log" 2>&1
+code=$?
+if [ ! -e "$home/fine" ]; then
+	echo "code $code"
+	tail -n 8 "$home/window.log" "$home/shell.log"
+	code=1
+else
+	code=0
+fi
+rm -rf "$home"
+exit $code

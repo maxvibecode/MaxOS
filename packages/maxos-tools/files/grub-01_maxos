@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The look of the boot menu, and when it shows. On a computer with only MaxOS it stays
+# hidden (hold Shift or press Esc to see it), unless the last start did not reach the
+# desktop. Every MaxOS entry notes "maxos_started=no" and the desktop removes it.
+# The first start with an update also notes "maxos_trial=ID". If that start does not reach
+# the desktop, the menu goes back to the system before the update without asking. It tries
+# that twice ("undoing", then "undone").
+set -e
+cat <<'CFG'
+insmod all_video
+insmod gfxterm
+insmod gfxmenu
+insmod png
+insmod jpeg
+if [ "$grub_platform" = efi ]; then set gfxmode=auto; else set gfxmode=1024x768,auto; fi
+# 32-bit firmware reads only the lower half of an address. The kernel also hands it addresses
+# above 4 GB, and then crashes at the start or damages memory. So there it runs without it.
+set maxos_calls=
+if [ "$grub_platform" = efi -a "$grub_cpu" = i386 ]; then set maxos_calls="efi=noruntime"; fi
+export maxos_calls
+loadfont unicode
+terminal_output gfxterm
+set drawn=no
+set theme_name=main
+set starting=no
+if [ "${maxos_started}" = no -o "${maxos_started}" = again ]; then
+	set theme_name=failed
+	set starting=again
+	set timeout_style=menu
+	# Nobody may be there to choose, for example after a power cut
+	if [ "${maxos_started}" = no ]; then set timeout=15; else set timeout=60; fi
+	if [ -n "${maxos_trial}" -a "${maxos_trial}" != undone ]; then
+		# Only a picture that says so. In a menu, a password typed too late would open the editor.
+		set theme_name=undo
+		set starting=no
+		set default=undo
+		set timeout_style=hidden
+		set timeout=4
+		insmod gfxterm_background
+		if [ "$grub_platform" = efi ]; then set undo_picture=undo-wide.jpg; else set undo_picture=undo-4x3.jpg; fi
+		if [ -e $prefix/themes/maxos/$undo_picture ]; then background_image -m stretch $prefix/themes/maxos/$undo_picture; fi
+	fi
+fi
+if [ -e $prefix/themes/maxos/$theme_name.txt ]; then
+	set drawn=yes
+	set theme=$prefix/themes/maxos/$theme_name.txt
+	export theme
+fi
+export drawn starting
+CFG

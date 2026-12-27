@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "name": "Graphite",
+ "colors": {
+  "accent": "#b9c4d6",
+  "accent2": "#8fa0ba",
+  "base": "#131416"
+ },
+ "wallpaper": {
+  "file": "graphite"
+ },
+ "corners": 6,
+ "glass": {
+  "saturation": 1.0,
+  "opacity": 0.68
+ },
+ "shadow": {
+  "size": 28
+ }
+}

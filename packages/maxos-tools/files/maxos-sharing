@@ -1,0 +1,236 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What others in the network can use of this computer.
+
+    maxos-sharing [status] [--json]
+    maxos-sharing add FOLDER [NAME] [--write]   share a folder; the first line of the input is your password
+    maxos-sharing remove NAME                   stop sharing it
+    maxos-sharing folders on|off                all shared folders, without forgetting them
+    maxos-sharing terminal on|off               people with an account here can sign in from another computer (SSH)
+
+The servers behind it (Samba and OpenSSH) are small and only installed when they are needed for the first time."""
+import getpass
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import CONFIG, fail, ok, read, run, show, write
+
+CONF = CONFIG + "/sharing.conf"
+SMBD = "/etc/systemd/system/smbd.service.d/maxos.conf"
+SSHD = "/etc/ssh/sshd_config.d/10-maxos.conf"
+HEAD = """# Written by maxos-sharing: the folders of this computer that others in the network can open.
+[global]
+	workgroup = WORKGROUP
+	server string = MaxOS
+	server role = standalone server
+	map to guest = never
+	restrict anonymous = 2
+	server signing = mandatory
+	server smb encrypt = desired
+	disable netbios = yes
+	smb ports = 445
+	load printers = no
+	disable spoolss = yes
+	printcap name = /dev/null
+	logging = systemd
+	log file = /dev/null
+"""
+caller = int(os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or os.getuid())
+
+
+def shares():
+    found = []
+    for line in read(CONF).splitlines():
+        if name := re.fullmatch(r"\[(.+)\]", line.strip()):
+            found.append({"name": name[1], "path": "", "user": "", "write": False})
+        elif found and " = " in line:
+            key, value = line.strip().split(" = ", 1)
+            if key in ("path", "valid users"):
+                found[-1]["path" if key == "path" else "user"] = value
+            elif key == "read only":
+                found[-1]["write"] = value == "no"
+    return [s for s in found if s["name"] != "global"]
+
+
+def save(items):
+    write(CONF, HEAD + "".join(
+        f"\n[{s['name']}]\n\tpath = {s['path']}\n\tvalid users = {s['user']}\n\tread only = {'no' if s['write'] else 'yes'}\n\tcreate mask = 0644\n\tdirectory mask = 0755\n" for s in items))
+
+
+def active(unit):
+    return ok("systemctl", "is-active", unit)
+
+
+def status():
+    address = next((a for a in run("hostname", "-I", check=False).split() if "." in a), "")
+    return {"host": socket.gethostname(), "address": address, "folders": active("smbd.service"), "shares": shares(), "terminal": active("ssh.service") or active("ssh.socket")}
+
+
+def get(package):
+    """Installs what is missing. Without a connection nothing changes."""
+    if not ok("dpkg-query", "-L", package):
+        from maxos_apt import apt, fresh
+        apt(["install", package], "Setting it up", fresh())
+
+
+def serve(on=True):
+    """Starts the server with the folders of today, or stops it"""
+    if on and shares():
+        write(SMBD, "# Written by maxos-sharing\n[Service]\nEnvironment=SMBDOPTIONS=--configfile=" + CONF + "\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "smbd.service", "wsdd2.service")
+        run("systemctl", "restart", "smbd.service", "wsdd2.service")  # wsdd2 shows this computer to Windows
+        run("maxos-firewall", "open", "files")
+        return
+    run("maxos-firewall", "close", "files")
+    if os.path.exists(SMBD):
+        run("systemctl", "disable", "--now", "wsdd2.service", "smbd.service", check=False)
+        os.remove(SMBD)
+        run("systemctl", "daemon-reload")
+
+
+def allowed(user, password):
+    """Is this the person's own password? The answer takes a while when it isn't, so nobody can try many."""
+    right = password and subprocess.run(["/usr/sbin/unix_chkpwd", user, "nullok"], input=(password + "\0").encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not right:
+        time.sleep(2)
+    return right
+
+
+def add(folder, name="", *more):
+    if name == "--write":
+        name, more = "", ("--write",)
+    person = pwd.getpwuid(caller)
+    if not caller:
+        fail("Share folders as the person they belong to, not as the administrator.")
+    os.setegid(person.pw_gid)
+    os.seteuid(caller)  # with that person's rights, so nobody shares what they can't open themselves
+    path = os.path.realpath(folder)
+    good, change = os.path.isdir(path) and os.access(path, os.R_OK | os.X_OK, effective_ids=True), os.access(path, os.W_OK, effective_ids=True)
+    os.seteuid(0)
+    os.setegid(0)
+    if not good:
+        fail("This folder can't be opened.")
+    if re.search(r"[%\x00-\x1f]", path) or path != path.strip():
+        fail("A folder with this name can't be shared. Rename it first: without %, and without spaces at the end.")
+    if "--write" in more and not change:
+        fail("You can't change files in this folder yourself, so others can't either.")
+    name = re.sub(r'[\[\]/\\:|<>+=;,*?"%\x00-\x1f]', " ", name or os.path.basename(path) or "Files").strip()[:60].strip()
+    if not name or name.lower() in ("global", "homes", "printers", "print$", "ipc$", "admin$"):
+        fail("Please give it another name.")
+    password = sys.stdin.readline().rstrip("\n") if not sys.stdin.isatty() else getpass.getpass("Your password: ")
+    if not allowed(person.pw_name, password):
+        fail("The password is not right.")
+    before = read(CONF)
+    items = [s for s in shares() if s["path"] != path or s["user"] != person.pw_name]
+    if any(s["name"].lower() == name.lower() for s in items):
+        fail(f"Another folder is already shared as “{name}”.")
+    if not os.path.exists(SMBD) and active("smbd.service"):
+        fail("This computer already shares folders with settings of its own, in /etc/samba/smb.conf.")
+    save([*items, {"name": name, "path": path, "user": person.pw_name, "write": "--write" in more}])
+    try:
+        write(SMBD, "# Written by maxos-sharing\n[Service]\nEnvironment=SMBDOPTIONS=--configfile=" + CONF + "\n")
+        get("samba")
+        run("smbpasswd", "-c", CONF, "-s", "-a", person.pw_name, input=f"{password}\n{password}\n")
+        serve()
+    except SystemExit:
+        if before:
+            write(CONF, before)
+        else:
+            os.remove(CONF)
+        serve(bool(before))
+        raise
+
+
+def remove(name):
+    items = shares()
+    if not any(s["name"].lower() == name.lower() for s in items):
+        fail(f"“{name}” is not shared.")
+    save([s for s in items if s["name"].lower() != name.lower()])
+    serve(active("smbd.service"))
+
+
+def forget(user):
+    """When an account is removed"""
+    if any(s["user"] == user for s in shares()):
+        save([s for s in shares() if s["user"] != user])
+        serve(active("smbd.service"))
+
+
+def password(user):
+    """When somebody has a new password: shared folders take it as well. It comes from the input."""
+    word = sys.stdin.readline().rstrip("\n")
+    if word and any(s["user"] == user for s in shares()):
+        run("smbpasswd", "-c", CONF, "-s", "-a", user, input=f"{word}\n{word}\n")
+
+
+def folders(how):
+    if how == "on":
+        if not shares():
+            fail("No folder is shared yet.")
+        get("samba")
+    serve(how == "on")
+
+
+def terminal(how):
+    if how == "on":
+        write(SSHD, "# Written by maxos-sharing\nPermitRootLogin no\n")
+        get("openssh-server")
+        run("systemctl", "enable", "--now", "ssh.service")
+        run("maxos-firewall", "open", "ssh")
+    else:
+        run("maxos-firewall", "close", "ssh")
+        run("systemctl", "disable", "--now", "ssh.service", "ssh.socket", check=False)
+
+
+def ask(words):
+    """The same with administrator rights. What it says while it installs something becomes one line that changes."""
+    seen = sys.stdout.isatty()
+    process = subprocess.Popen(["pkexec", "/usr/lib/maxos/admin", *words], stdout=subprocess.PIPE, text=True)
+    for line in process.stdout:
+        if not line.startswith('{"part"'):
+            print(line, end="", flush=True)
+        elif seen:
+            now = json.loads(line)
+            print(f"\r\033[K{now['text']}  {now['part']:.0%}", end="", flush=True)
+    if seen:
+        print("\r\033[K", end="", flush=True)
+    sys.exit(process.wait())
+
+
+COMMANDS = {"add": (add, 1, 3), "remove": (remove, 1, 1), "forget": (forget, 1, 1), "password": (password, 1, 1), "folders": (folders, 1, 1), "terminal": (terminal, 1, 1)}
+
+
+def main():
+    words = sys.argv[1:]
+    if not words or words[0] in ("status", "--json"):
+        s = status()
+        if "--json" in words:
+            return show(s)
+        for item in s["shares"]:
+            print(f"\\\\{s['host']}\\{item['name']}  {item['path']}" + ("" if item["write"] else "  (others can only read)"))
+        if not s["shares"]:
+            print("No folder is shared.")
+        elif not s["folders"]:
+            print("Sharing is switched off at the moment.")
+        return print("Signing in from another computer: " + (f"ssh {getpass.getuser()}@{s['address'] or s['host']}" if s["terminal"] else "off"))
+    function, least, most = COMMANDS.get(words[0], (None, 0, 0))
+    if not function or not least <= len(words) - 1 <= most or (words[0] in ("folders", "terminal") and words[1] not in ("on", "off")):
+        print(__doc__)
+        sys.exit(2)
+    if os.geteuid():
+        if words[0] == "add":
+            words[1] = os.path.realpath(words[1])
+        return ask(["remote-terminal", words[1]] if words[0] == "terminal" else ["sharing", *words])
+    function(*words[1:])
+
+
+if __name__ == "__main__":
+    main()

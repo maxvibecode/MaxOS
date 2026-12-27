@@ -1,0 +1,148 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The entries of the MaxOS boot menu. Replaces 10_linux and 30_os-prober.
+set -e
+. "$pkgdatadir/grub-mkconfig_lib"
+
+case $GRUB_DEVICE in
+/dev/mapper/*) root="root=$GRUB_DEVICE" ;;
+*) root="root=UUID=$GRUB_DEVICE_UUID" ;;
+esac
+subvolume=$(findmnt -no FSROOT / 2>/dev/null || true)
+if [ "$GRUB_FS" = btrfs ]; then
+	case $subvolume in /@* | '') subvolume=/@ ;; esac # never a restore point
+	root="$root rootflags=subvol=${subvolume#/}"
+fi
+boot=$(make_system_path_relative_to_its_root /boot)
+boot=${boot%/}
+access=$(prepare_grub_to_access_device "$(grub-probe --target=device /boot)" | sed 's/^/	/')
+
+# Every line is a picture that boot-menu draws at the end. The titles are there too, but
+# the theme makes them invisible: they show when GRUB can't use the pictures.
+lines=$(mktemp)
+found=$(mktemp)
+trap 'rm -f "$lines" "$found"' EXIT
+begin() { # menuentry|submenu MENU ID ICON TITLE
+	id=$(printf '%s' "$3" | tr -c 'A-Za-z0-9.' '-')
+	title=$(printf '%s' "$5" | tr -d "'\"\\\\\$\`" | tr '\t\n' '  ')
+	printf '%s\t%s\t%s\t%s\n' "$2" "$id" "$4" "$title" >>"$lines"
+	printf "%s '%s' --class line-%s --id %s {\n" "$1" "$title" "$id" "$id"
+	if [ "$1" = submenu ]; then printf 'if [ "$drawn" = yes ]; then set theme=$prefix/themes/maxos/%s.txt; fi\n' "$id"; fi
+}
+entry() { # MENU ID ICON TITLE KERNEL INITRD ARGUMENTS [TRIAL] [KERNEL INITRD ARGUMENTS when those can't be loaded]
+	begin menuentry "$1" "$2" "$3" "$4"
+	printf '	set maxos_started=$starting\n	save_env maxos_started\n%s\n' "$access"
+	case ${8:-} in
+	'') ;;
+	undone) printf '	if [ "${maxos_trial}" = undoing ]; then set maxos_trial=undone; else set maxos_trial=undoing; fi\n	save_env maxos_trial\n' ;; # twice, because the power can go off meanwhile
+	*) printf '	set maxos_trial=%s\n	save_env maxos_trial\n' "$8" ;;
+	esac
+	if [ -n "${GRUB_GFXPAYLOAD_LINUX:-}" ]; then printf '	set gfxpayload=%s\n' "$GRUB_GFXPAYLOAD_LINUX"; fi
+	if [ -z "${9:-}" ]; then
+		printf '	linux %s %s ro %s $maxos_calls\n	initrd %s\n}\n' "$5" "$root" "$7" "$6"
+		return
+	fi
+	# Secure Boot may refuse a new kernel, and a file may be damaged. GRUB would stay in the menu and wait for somebody.
+	printf '	set loaded=no\n	if linux %s %s ro %s $maxos_calls; then if initrd %s; then set loaded=yes; fi; fi\n' "$5" "$root" "$7" "$6"
+	printf '	if [ "$loaded" = no ]; then\n		set maxos_trial=undoing\n		save_env maxos_trial\n		linux %s %s ro %s $maxos_calls\n		initrd %s\n	fi\n}\n' "$9" "$root" "${11}" "${10}"
+}
+
+kernels=$(for file in /boot/vmlinuz-*; do
+	version=${file#/boot/vmlinuz-}
+	case " ${MAXOS_KERNELS:-$version} " in *" $version "*) if [ -e "$file" ]; then echo "$version"; fi ;; esac
+done | linux-version sort --reverse)
+newest=$(echo "$kernels" | head -n 1)
+value() { sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' "$2"; } # NAME FILE
+update='' trial=''
+before() { # TRIAL.JSON: how the system before that update starts
+	point=$(value point "$1")
+	kernel=$(value kernel "/boot/points/$point/info.json")
+	before_kernel=$boot/points/$point/vmlinuz-$kernel before_initrd=$boot/points/$point/initrd.img-$kernel
+	before_arguments="$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT maxos.undo=$point,$(value id "$1")"
+}
+if [ -e /boot/next/info.json ] && [ "$GRUB_FS" = btrfs ]; then
+	# maxos-update prepared an update: the next start puts it in place
+	trial=/boot/next/info.json
+	update=$(value id "$trial")
+	before "$trial"
+	kernel=$(value kernel "$trial")
+	entry main maxos maxos MaxOS "$boot/next/vmlinuz-$kernel" "$boot/next/initrd.img-$kernel" "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT maxos.update=$update" "$update" \
+		"$before_kernel" "$before_initrd" "$before_arguments"
+elif [ -e /boot/trial.json ] && [ "$GRUB_FS" = btrfs ]; then
+	trial=/boot/trial.json # it is in place, but the desktop was not seen yet
+fi
+if [ -n "$newest" ] && [ -z "$update" ]; then
+	entry main maxos maxos MaxOS "$boot/vmlinuz-$newest" "$boot/initrd.img-$newest" "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT"
+fi
+
+# Other systems on this computer. Windows is found through the EFI partition, which
+# is mounted when something looks at it.
+ls /boot/efi >/dev/null 2>&1 || true
+if [ -x /usr/bin/os-prober ] && [ "${GRUB_DISABLE_OS_PROBER:-false}" != true ]; then
+	os-prober 2>/dev/null >"$found" || true
+	windows=$(cut -d: -f2 "$found" | grep -c '^Windows' || true)
+	while IFS=: read -r device name short type _; do
+		icon=linux
+		case $name in
+		Windows*) icon=windows; if [ "$windows" = 1 ]; then name=Windows; else name="$name (${device%@*})"; fi ;;
+		esac
+		case $type in
+		efi)
+			begin menuentry main "other-$short" "$icon" "$name"
+			prepare_grub_to_access_device "${device%@*}" | sed 's/^/	/'
+			printf '	chainloader "%s"\n}\n' "${device#*@}"
+			;;
+		chain)
+			begin menuentry main "other-$short" "$icon" "$name"
+			prepare_grub_to_access_device "$device" | sed 's/^/	/'
+			printf '	insmod ntldr\n	parttool ${root} hidden-\n	chainloader +1\n}\n'
+			;;
+		linux)
+			linux-boot-prober "$device" 2>/dev/null | head -n 1 | while IFS=: read -r _ from _ kernel initrd arguments; do
+				begin menuentry main "other-$short" "$icon" "$name"
+				prepare_grub_to_access_device "$from" | sed 's/^/	/'
+				printf '	linux %s %s\n' "$kernel" "$arguments"
+				if [ -n "$initrd" ]; then printf '	initrd %s\n' "$initrd"; fi
+				printf '}\n'
+			done
+			;;
+		esac
+	done <"$found"
+fi
+
+# Restore points
+points=$(for file in /boot/points/*/info.json; do [ -e "$file" ] && basename "$(dirname "$file")"; done | sort -r)
+if [ -n "$points" ] && [ "$GRUB_FS" = btrfs ]; then
+	begin submenu main earlier restore "Go back to an earlier state"
+	for point in $points; do
+		folder=/boot/points/$point
+		kernel=$(sed -n 's/.*"kernel": *"\([^"]*\)".*/\1/p' "$folder/info.json")
+		title=$(sed -n 's/.*"title": *"\([^"]*\)".*/\1/p' "$folder/info.json")
+		time=$(sed -n 's/.*"time": *\([0-9]*\).*/\1/p' "$folder/info.json")
+		if [ ! -e "$folder/vmlinuz-$kernel" ]; then continue; fi
+		entry earlier "point-$point" restore "$(LC_ALL=C date -d "@$time" '+%-d %b %Y, %H:%M')   $title" "$boot/points/$point/vmlinuz-$kernel" \
+			"$boot/points/$point/initrd.img-$kernel" "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT maxos.restore=$point"
+	done
+	echo "}"
+fi
+
+if [ -n "$newest" ]; then
+	if [ -n "$trial" ]; then
+		before "$trial"
+		entry main undo restore "MaxOS before the last update" "$before_kernel" "$before_initrd" "$before_arguments" undone
+	fi
+	begin submenu main more settings "More ways to start"
+	if [ -n "$update" ]; then entry more without maxos "MaxOS without the new update" "$boot/vmlinuz-$newest" "$boot/initrd.img-$newest" "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT"; fi
+	entry more safe safe "MaxOS with simple graphics" "$boot/vmlinuz-$newest" "$boot/initrd.img-$newest" "$GRUB_CMDLINE_LINUX nomodeset maxos.profile=lite"
+	entry more repair linux "Repair console" "$boot/vmlinuz-$newest" "$boot/initrd.img-$newest" "$GRUB_CMDLINE_LINUX single"
+	for version in $(echo "$kernels" | tail -n +2); do
+		entry more "kernel-$version" maxos "MaxOS with the older kernel $version" "$boot/vmlinuz-$version" "$boot/initrd.img-$version" "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT"
+	done
+	if [ -d /sys/firmware/efi ]; then
+		begin menuentry more firmware settings "Firmware settings"
+		printf '	fwsetup\n}\n'
+	fi
+	echo "}"
+fi
+
+/usr/lib/maxos/boot-menu "$lines" >&2 || echo "The boot menu shows plain text: its pictures could not be drawn." >&2

@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Terminal
+Comment=Linux, PowerShell and Command Prompt commands in one place
+Icon=org.maxos.Terminal
+Exec=maxos-terminal
+Categories=System;TerminalEmulator;
+Keywords=shell;bash;powershell;cmd;command prompt;console;
+Terminal=false
+StartupWMClass=qterminal
+Actions=new;admin;
+
+[Desktop Action new]
+Name=New window
+Icon=ui:plus
+Exec=maxos-terminal
+
+[Desktop Action admin]
+Name=New window as administrator
+Icon=ui:shield
+Exec=maxos-terminal --admin

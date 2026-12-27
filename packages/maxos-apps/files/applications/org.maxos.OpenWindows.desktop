@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Windows program
+Comment=Installs or runs a Windows program
+Exec=maxos-wine open %f
+Icon=org.maxos.WindowsApps
+NoDisplay=true
+MimeType=application/x-msdownload;application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-shortcut;

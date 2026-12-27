@@ -1,0 +1,5 @@
+Explanation: MaxOS follows Debian stable, but takes these from Debian backports
+Explanation: so that new graphics cards, Wi-Fi chips and laptops work.
+Package: src:linux-signed-amd64 src:linux src:linux-base src:firmware-nonfree src:mesa src:wayland src:libxkbcommon src:pipewire src:freerdp3 src:greetd
+Pin: release n=@CODENAME@-backports
+Pin-Priority: 990

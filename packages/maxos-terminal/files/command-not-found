@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Bash calls this for a name that it doesn't know. Says why a command can't work on MaxOS and
+what does the same, how to get the program, or which name was probably meant."""
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+PACKAGES = "/usr/share/maxos/terminal/packages.tsv"
+
+
+def package_of(name):
+    """The package of Debian with this program. The list is sorted, so a few looks into it are enough."""
+    try:
+        with open(PACKAGES, "rb") as f:
+            low, high = 0, os.fstat(f.fileno()).st_size
+            want = name.encode() + b"\t"
+            while low < high:
+                middle = (low + high) // 2
+                f.seek(middle)
+                if middle:
+                    f.readline()
+                at = f.tell()
+                line = f.readline()
+                if not line or line.split(b"\t")[0] + b"\t" >= want:
+                    high = middle
+                else:
+                    low = at + len(line)
+            f.seek(low)
+            for _ in range(3):
+                line = f.readline()
+                if line.startswith(want):
+                    return line.decode().rstrip("\n").split("\t")[1].split(",")
+    except OSError:
+        pass
+    return []
+
+
+def near(name):
+    """Names that differ by one key: gti for git"""
+    if len(name) < 3:
+        return []
+    letters = "abcdefghijklmnopqrstuvwxyz0123456789-_"
+    maybe = {name[:i] + name[i + 1:] for i in range(len(name))} | {name[:i] + name[i + 1] + name[i] + name[i + 2:] for i in range(len(name) - 1)}
+    maybe |= {name[:i] + c + name[i:] for i in range(len(name) + 1) for c in letters} | {name[:i] + c + name[i + 1:] for i in range(len(name)) for c in letters}
+    have = set()
+    for folder in os.environ.get("PATH", "").split(":"):
+        try:
+            have.update(os.listdir(folder))
+        except OSError:
+            pass
+    from maxcmd import files, system
+    have |= set(system.TOOLS) | set(files.COMMANDS) | {"cd", "echo", "exit", "history", "source", "alias", "export"}
+    return sorted((maybe - {name, ""}) & have, key=lambda n: (sorted(n) != sorted(name), n[:1] != name[:1], n))[:3]
+
+
+def main():
+    name = sys.argv[1] if len(sys.argv) > 1 else ""
+    from maxcmd import system
+    if system.explain(name):
+        return
+    colors = os.isatty(2)
+    strong = "\x1b[1;36m{}\x1b[0m" if colors else "{}"
+    found, close = package_of(name), near(name) if "/" not in name else []
+    lines = [f"{name}: there is no command with this name."]
+    if found:
+        lines = [f"{name} is not installed."] + [f"  {strong.format('app install ' + p)}" for p in found[:3]]
+    if close:
+        lines.append("  Did you mean " + ", ".join(strong.format(c) for c in close) + "?")
+    if not found and not close and "/" not in name:
+        lines.append(f"  {strong.format('app search ' + name)}  looks for an app")
+    sys.stderr.write("\n".join(lines) + "\n")
+
+
+main()

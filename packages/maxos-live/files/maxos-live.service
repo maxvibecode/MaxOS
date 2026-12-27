@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare the MaxOS live session
+ConditionKernelCommandLine=boot=live
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service
+Before=maxos-login.service sysinit.target systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/maxos/live-setup
+
+[Install]
+WantedBy=sysinit.target

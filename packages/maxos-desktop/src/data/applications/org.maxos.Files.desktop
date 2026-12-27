@@ -1,0 +1,28 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Files
+Comment=Look through your files and folders
+Icon=org.maxos.Files
+Exec=maxos-files %U
+Categories=System;FileManager;
+Keywords=explorer;folder;documents;browser;disk;usb;
+Terminal=false
+StartupWMClass=pcmanfm-qt
+MimeType=inode/directory;
+Actions=new;home;trash;
+
+[Desktop Action new]
+Name=New window
+Icon=ui:plus
+Exec=maxos-files
+
+[Desktop Action home]
+Name=Home folder
+Icon=ui:home
+Exec=maxos-files --home
+
+[Desktop Action trash]
+Name=Trash
+Icon=ui:trash
+Exec=maxos-files trash:///

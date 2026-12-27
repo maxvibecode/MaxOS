@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=/usr/lib/maxos/windows-icon
+Exec=/usr/lib/maxos/windows-icon %i %o %s
+MimeType=application/x-msdownload;application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-dosexec;application/x-msi;application/x-ms-shortcut;image/vnd.microsoft.icon;

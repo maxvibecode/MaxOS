@@ -1,0 +1,14 @@
+[Unit]
+Description=Find out what this computer can do
+DefaultDependencies=no
+After=systemd-udev-trigger.service local-fs.target systemd-tmpfiles-setup-dev.service
+Before=maxos-login.service
+RequiresMountsFor=/var/lib/maxos
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/maxos/hardware
+
+[Install]
+WantedBy=graphical.target

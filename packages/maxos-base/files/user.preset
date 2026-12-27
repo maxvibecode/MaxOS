@@ -1,0 +1,12 @@
+enable pipewire.socket
+enable pipewire-pulse.socket
+enable wireplumber.service
+disable pipewire.service
+disable pipewire-pulse.service
+disable gnome-keyring-daemon.service
+disable gnome-keyring-daemon.socket
+disable filter-chain.service
+disable mpris-proxy.service
+disable ssh-agent.*
+disable gcr-ssh-agent.*
+disable dirmngr.socket

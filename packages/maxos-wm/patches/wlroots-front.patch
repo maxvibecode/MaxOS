@@ -1,0 +1,79 @@
+--- a/include/wlr/types/wlr_xdg_activation_v1.h
++++ b/include/wlr/types/wlr_xdg_activation_v1.h
+@@ -18,6 +18,8 @@
+ 	struct wlr_seat *seat; // can be NULL
+ 	// The serial for the input event that created the token.
+ 	uint32_t serial; // invalid if seat is NULL
++	// A seat and serial were given, but the seat is NULL if they weren't valid
++	bool input_given;
+ 	// The application ID to be activated. This is just a hint.
+ 	char *app_id; // can be NULL
+ 	struct wl_list link; // wlr_xdg_activation_v1.tokens
+--- a/types/wlr_xdg_activation_v1.c
++++ b/types/wlr_xdg_activation_v1.c
+@@ -90,6 +90,13 @@
+ 	return true;
+ }
+ 
++/* MaxOS decides itself about requests that don't come with valid input */
++static void token_drop_seat(struct wlr_xdg_activation_token_v1 *token) {
++	wl_list_remove(&token->seat_destroy.link);
++	wl_list_init(&token->seat_destroy.link);
++	token->seat = NULL;
++}
++
+ static void token_handle_commit(struct wl_client *client,
+ 		struct wl_resource *token_resource) {
+ 	struct wlr_xdg_activation_token_v1 *token =
+@@ -110,17 +117,15 @@
+ 			wlr_seat_client_for_wl_client(token->seat, client);
+ 		if (seat_client == NULL ||
+ 				!wlr_seat_client_validate_event_serial(seat_client, token->serial)) {
+-			wlr_log(WLR_DEBUG, "Rejecting token commit request: "
++			wlr_log(WLR_DEBUG, "Leaving a token to the compositor: "
+ 				"serial %"PRIu32" was never given to client", token->serial);
+-			goto error;
+-		}
+-
+-		if (token->surface != NULL &&
++			token_drop_seat(token);
++		} else if (token->surface != NULL &&
+ 				token->surface != token->seat->keyboard_state.focused_surface &&
+ 				token->surface != token->seat->pointer_state.focused_surface) {
+-			wlr_log(WLR_DEBUG, "Rejecting token commit request: "
++			wlr_log(WLR_DEBUG, "Leaving a token to the compositor: "
+ 				"surface doesn't have focus");
+-			goto error;
++			token_drop_seat(token);
+ 		}
+ 	}
+ 
+@@ -134,20 +139,6 @@
+ 
+ 	xdg_activation_token_v1_send_done(token_resource, token->token);
+ 
+-	return;
+-
+-error:;
+-	// Here we send a generated token, but it's invalid and can't be used to
+-	// request activation.
+-	char token_str[TOKEN_SIZE] = {0};
+-	if (!generate_token(token_str)) {
+-		wl_client_post_no_memory(client);
+-		wlr_xdg_activation_token_v1_destroy(token);
+-		return;
+-	}
+-
+-	xdg_activation_token_v1_send_done(token_resource, token_str);
+-	wlr_xdg_activation_token_v1_destroy(token);
+ }
+ 
+ static void token_handle_set_app_id(struct wl_client *client,
+@@ -195,6 +186,7 @@
+ 
+ 	token->seat = seat_client->seat;
+ 	token->serial = serial;
++	token->input_given = true;
+ 
+ 	token->seat_destroy.notify = token_handle_seat_destroy;
+ 	wl_list_remove(&token->seat_destroy.link);

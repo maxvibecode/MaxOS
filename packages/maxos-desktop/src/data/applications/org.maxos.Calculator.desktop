@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Calculator
+Comment=Work out sums and convert units
+Icon=org.maxos.Calculator
+Exec=maxos-calculator
+Categories=Utility;Calculator;
+Keywords=math;sum;convert;units;calc;
+Terminal=false

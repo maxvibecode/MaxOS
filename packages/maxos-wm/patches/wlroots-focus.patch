@@ -1,0 +1,130 @@
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -16,6 +16,7 @@
+ #include <xcb/render.h>
+ #include <xcb/res.h>
+ #include <xcb/xfixes.h>
++#include "util/time.h"
+ #include "xwayland/xwm.h"
+ 
+ static const char *const atom_map[ATOM_LAST] = {
+@@ -382,6 +383,13 @@
+ 
+ static void xsurface_set_net_wm_state(struct wlr_xwayland_surface *xsurface);
+ 
++// The time as the X server counts it, because Xwayland uses the same clock.
++// ICCCM 4.1.7 asks for a real timestamp in WM_TAKE_FOCUS. Wine 12 ignores the
++// message without one when another of its windows had the focus before.
++static xcb_timestamp_t x_time_now(void) {
++	return (xcb_timestamp_t)get_current_time_msec();
++}
++
+ // Gives input (keyboard) focus to a window.
+ // Normally followed by xwm_set_focused_window().
+ static void xwm_focus_window(struct wlr_xwm *xwm,
+@@ -396,7 +404,7 @@
+ 		// with keyboard grabs for e.g. popups).
+ 		xcb_set_input_focus_checked(xwm->xcb_conn,
+ 			XCB_INPUT_FOCUS_POINTER_ROOT,
+-			1L /*XCB_POINTER_ROOT*/, XCB_CURRENT_TIME);
++			1L /*XCB_POINTER_ROOT*/, x_time_now());
+ 		return;
+ 	}
+ 
+@@ -406,7 +414,7 @@
+ 
+ 	xcb_client_message_data_t message_data = { 0 };
+ 	message_data.data32[0] = xwm->atoms[WM_TAKE_FOCUS];
+-	message_data.data32[1] = XCB_TIME_CURRENT_TIME;
++	message_data.data32[1] = x_time_now();
+ 
+ 	if (xsurface->hints && !xsurface->hints->input) {
+ 		// if the surface doesn't allow the focus request, we will send him
+@@ -465,7 +473,7 @@
+ 
+ 	xcb_client_message_data_t message_data = { 0 };
+ 	message_data.data32[0] = xwm->atoms[WM_TAKE_FOCUS];
+-	message_data.data32[1] = XCB_TIME_CURRENT_TIME;
++	message_data.data32[1] = x_time_now();
+ 	xwm_send_wm_message(xsurface, &message_data, XCB_EVENT_MASK_NO_EVENT);
+ 
+ 	xcb_flush(xwm->xcb_conn);
+@@ -477,6 +485,18 @@
+ 		return;
+ 	}
+ 
++	// The focused window is gone, and the next one has been offered the focus
++	// already but did not answer yet. Taking the focus away from the old one
++	// must not withdraw that offer.
++	struct wlr_xwayland_surface *offered = xwm->offered_focus;
++	if (!xsurface && offered && offered != xwm->focus_surface &&
++			(!xwm->focus_surface || !xwm->focus_surface->surface)) {
++		xwm_set_focused_window(xwm, NULL);
++		xwm->offered_focus = offered;
++		xwm_schedule_flush(xwm);
++		return;
++	}
++
+ 	if (xsurface != xwm->focus_surface && xsurface != xwm->offered_focus) {
+ 		xwm_focus_window(xwm, xsurface);
+ 	}
+@@ -1928,14 +1948,11 @@
+ 	}
+ }
+ 
+-static bool validate_focus_serial(uint16_t last_focus_seq, uint16_t event_seq) {
+-	uint16_t rev_dist = event_seq - last_focus_seq;
+-	if (rev_dist >= UINT16_MAX / 2) {
+-		// Probably overflow or too old
+-		return false;
+-	}
+-
+-	return true;
++// xcb counts requests with 32 bits, the event itself only has 16 of them. With
++// those, everything counts as too old once 32767 requests came after the last
++// focus change, and a window that takes the focus by itself gets no keyboard.
++static bool validate_focus_serial(uint32_t last_focus_seq, uint32_t event_seq) {
++	return (int32_t)(event_seq - last_focus_seq) >= 0;
+ }
+ 
+ static void xwm_handle_focus_in(struct wlr_xwm *xwm,
+@@ -1963,7 +1980,8 @@
+ 	// Ignore any out-of-date FocusIn event (older than the last
+ 	// known WM-initiated focus change) to avoid race conditions.
+ 	// https://github.com/swaywm/wlroots/issues/2324
+-	if (!validate_focus_serial(xwm->last_focus_seq, ev->sequence)) {
++	if (!validate_focus_serial(xwm->last_focus_seq,
++			((xcb_generic_event_t *)ev)->full_sequence)) {
+ 		return;
+ 	}
+ 
+@@ -2037,11 +2055,12 @@
+ #endif
+ }
+ 
+-static int read_x11_events(struct wlr_xwm *xwm) {
++static int read_x11_events(struct wlr_xwm *xwm, bool readable) {
+ 	int count = 0;
+ 
+ 	xcb_generic_event_t *event;
+-	while ((event = xcb_poll_for_event(xwm->xcb_conn))) {
++	while ((event = readable ? xcb_poll_for_event(xwm->xcb_conn) :
++			xcb_poll_for_queued_event(xwm->xcb_conn))) {
+ 		count++;
+ 
+ 		if (xwm->xwayland->user_event_handler &&
+@@ -2110,9 +2129,12 @@
+ 		return 0;
+ 	}
+ 
++	// Waiting for a reply also reads the events that come before it. The socket
++	// says nothing about them any more, that is what the check with an empty
++	// mask is for (wl_event_source_check).
+ 	int count = 0;
+-	if (mask & WL_EVENT_READABLE) {
+-		count = read_x11_events(xwm);
++	if ((mask & WL_EVENT_READABLE) || mask == 0) {
++		count = read_x11_events(xwm, mask & WL_EVENT_READABLE);
+ 		if (count) {
+ 			xwm_schedule_flush(xwm);
+ 		}

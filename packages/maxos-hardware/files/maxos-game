@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# maxos-game COMMAND [ARGUMENTS]: starts a program on the graphics card that fits games best,
+# with the options chosen in Settings > Games. The Start menu uses it for every game.
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/maxos/game.env
+settings=${XDG_CONFIG_HOME:-$HOME/.config}/maxos/settings.json
+if [ $# = 0 ]; then echo "Use:  maxos-game COMMAND" >&2; exit 2; fi
+if [ ! -e "$cache" ] || [ "$cache" -ot /run/maxos/hardware ] || [ "$cache" -ot "$settings" ]; then
+	mkdir -p "${cache%/*}"
+	if maxos-drivers environment >"$cache.new" 2>/dev/null; then mv "$cache.new" "$cache"; else rm -f "$cache.new"; fi
+fi
+overlay=
+if [ -r "$cache" ]; then
+	while IFS= read -r line; do
+		case $line in
+		overlay) overlay=yes ;;
+		[A-Z_]*=*) export "${line%%=*}=${line#*=}" ;;
+		esac
+	done <"$cache"
+fi
+if [ -n "$overlay" ] && command -v mangohud >/dev/null; then
+	export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:-fps,frame_timing=0,cpu_stats=0,gpu_stats=0,background_alpha=0.3,font_size=20}"
+	exec mangohud "$@"
+fi
+exec "$@"

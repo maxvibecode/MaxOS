@@ -1,0 +1,55 @@
+# Debian publishes a new version about every two years. This tries every week whether MaxOS already
+# builds on the next one, long before anybody needs it, and says what is missing.
+name: Next Debian
+
+on:
+  schedule:
+    - cron: "11 1 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: git init -q . && git fetch -q --depth 1 ${{ github.server_url }}/${{ github.repository }} ${{ github.sha }} && git checkout -q FETCH_HEAD
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      codename: ${{ steps.look.outputs.codename }}
+      released: ${{ steps.look.outputs.released }}
+    steps:
+      - run: eval "$SOURCE"
+      - id: look
+        run: python3 tools/pipeline.py debian
+
+  try:
+    needs: look
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      MAXOS_CODENAME: ${{ needs.look.outputs.codename }}
+    steps:
+      - run: eval "$SOURCE"
+      - name: Room on this machine of GitHub's
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: bash tools/ci.sh outside next
+      - run: bash tools/ci.sh outside image
+      - run: bash tools/ci.sh outside install
+
+  say:
+    needs: [look, try]
+    if: always() && needs.look.outputs.released == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - run: eval "$SOURCE"
+      - run: python3 tools/pipeline.py issue "Debian ${{ needs.look.outputs.codename }} is there" "$TEXT"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEXT: "The trial build of MaxOS on it: ${{ needs.try.result }}. docs/UPDATES.md, 'The next Debian', says what to change to publish it as the next major version. Computers go there by themselves."

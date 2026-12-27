@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "name": "Lagoon",
+ "colors": {
+  "accent": "#4fd6b8",
+  "accent2": "#5cc8ff",
+  "base": "#0d191b"
+ },
+ "wallpaper": {
+  "file": "lagoon"
+ },
+ "corners": 16
+}

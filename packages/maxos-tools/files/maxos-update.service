@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep MaxOS up to date
+ConditionKernelCommandLine=!boot=live
+OnFailure=maxos-update-repair.service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/bin/maxos-update automatic

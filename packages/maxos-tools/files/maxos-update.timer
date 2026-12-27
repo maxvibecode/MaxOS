@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep MaxOS up to date
+ConditionKernelCommandLine=!boot=live
+
+# Most runs only see that nothing is due. They come often so that an update that had to wait,
+# for a connection or the end of a game, goes on soon.
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=45min
+AccuracySec=10min
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

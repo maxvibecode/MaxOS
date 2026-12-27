@@ -1,0 +1,7 @@
+[Unit]
+Description=Remember that MaxOS started well
+ConditionPathExists=/boot/grub/grubenv
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/maxos/maxos-started

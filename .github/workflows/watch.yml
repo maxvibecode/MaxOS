@@ -1,0 +1,59 @@
+# Every day a computer with the last published MaxOS takes what the servers offer today, in both
+# channels: packages of MaxOS and of Debian. When that does not work, everybody else is kept from
+# it. When the testing channel was fine for three days, it goes to everybody.
+name: Watch
+
+on:
+  schedule:
+    - cron: "47 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: git init -q . && git fetch -q --depth 1 ${{ github.server_url }}/${{ github.repository }} ${{ github.sha }} && git checkout -q FETCH_HEAD
+
+jobs:
+  today:
+    name: Today's updates
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, testing]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - run: eval "$SOURCE"
+      - run: bash tools/ci.sh outside watch ${{ matrix.channel }}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.channel }}
+          path: out/test-update
+          retention-days: 14
+          if-no-files-found: ignore
+
+  decide:
+    name: Hold back or go on
+    needs: today
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - run: eval "$SOURCE"
+      - uses: actions/download-artifact@v8
+        with:
+          path: found
+      - run: bash tools/ci.sh decide found
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAXOS_SIGNING_KEY: ${{ secrets.MAXOS_SIGNING_KEY }}

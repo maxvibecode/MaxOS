@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Media Player
+Comment=Play videos and music
+Icon=org.maxos.Video
+Exec=maxos-player %U
+Categories=AudioVideo;Video;Player;
+Keywords=movie;film;music;song;mpv;
+Terminal=false
+StartupWMClass=mpv
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/mpeg;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;audio/mp4;audio/aac;

@@ -1,0 +1,7 @@
+[Unit]
+Description=Repair the program that updates MaxOS
+ConditionKernelCommandLine=!boot=live
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/maxos/update-repair

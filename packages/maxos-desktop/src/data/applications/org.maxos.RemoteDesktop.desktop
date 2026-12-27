@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Remote Desktop
+Comment=Use another computer from here
+Icon=org.maxos.RemoteDesktop
+Exec=maxos-remote %f
+MimeType=application/x-rdp;
+Categories=Network;RemoteAccess;
+Keywords=rdp;vnc;mstsc;remote;
+Terminal=false

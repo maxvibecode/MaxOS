@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Frees disk space: maxos-cleanup [--json] | --remove ID..."""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import ok, run, show
+
+HOME = os.path.expanduser("~")
+CACHE = os.environ.get("XDG_CACHE_HOME", HOME + "/.cache")
+TRASH = HOME + "/.local/share/Trash"
+
+
+def size(*paths, older=0):
+    total, limit = 0, time.time() - older
+    stack = [p for path in paths for p in glob.glob(path)]
+    while stack:
+        path = stack.pop()
+        try:
+            info = os.lstat(path)
+            if os.path.isdir(path) and not os.path.islink(path):
+                stack += [e.path for e in os.scandir(path)]
+            elif not older or info.st_mtime < limit:
+                total += info.st_blocks * 512
+        except OSError:
+            continue
+    return total
+
+
+def unused():
+    try:
+        import apt
+        return [p for p in apt.Cache() if p.is_auto_removable]
+    except Exception:
+        return []
+
+
+PARTS = {
+    "trash": ("ui:trash", "Trash", "Files you deleted", lambda: size(TRASH + "/files"), True),
+    "pictures": ("ui:image", "Preview pictures", "Small versions of your pictures. MaxOS makes them again when needed", lambda: size(CACHE + "/thumbnails"), True),
+    "caches": ("ui:globe", "Temporary files of apps", "Pages and pictures that apps keep to be faster", lambda: size(CACHE + "/mozilla", CACHE + "/chromium", CACHE + "/google-chrome", CACHE + "/mesa_shader_cache*"), False),
+    "installers": ("ui:windows-app", "Temporary files of Windows apps", "Left behind by installers", lambda: size(HOME + "/.local/share/maxos/windows/*/drive_c/users/*/AppData/Local/Temp", HOME + "/.local/share/maxos/windows/*/drive_c/windows/temp"), True),
+    "packages": ("ui:package", "Downloaded updates", "Already installed", lambda: size("/var/cache/apt/archives/*.deb"), True),
+    "unused": ("ui:apps", "Parts no app needs any more", "Left over from removed apps", lambda: sum(p.installed.installed_size for p in unused()), True),
+    "messages": ("ui:text", "Old system messages", "Older than two weeks", lambda: size("/var/log/journal", older=14 * 86400), True),
+}
+
+
+def remove(names):
+    for name in names:
+        if name == "trash":
+            ok("gio", "trash", "--empty")
+        elif name == "pictures":
+            shutil.rmtree(CACHE + "/thumbnails", ignore_errors=True)
+        elif name == "caches":
+            for path in ["mozilla", "chromium", "google-chrome"]:
+                shutil.rmtree(f"{CACHE}/{path}", ignore_errors=True)
+            for path in glob.glob(CACHE + "/mesa_shader_cache*"):
+                shutil.rmtree(path, ignore_errors=True)
+        elif name == "installers":
+            for folder in glob.glob(HOME + "/.local/share/maxos/windows/*/drive_c/users/*/AppData/Local/Temp") + glob.glob(HOME + "/.local/share/maxos/windows/*/drive_c/windows/temp"):
+                for entry in os.scandir(folder):
+                    if entry.is_dir(follow_symlinks=False):
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    else:
+                        os.unlink(entry.path)
+    system = [n for n in names if n in ("packages", "unused", "messages")]
+    if system:
+        sys.exit(subprocess.run(["pkexec", "/usr/lib/maxos/admin", "cleanup", *system]).returncode)
+
+
+def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--remove":
+        return remove(sys.argv[2:])
+    found = [{"id": k, "icon": icon, "title": title, "note": note, "size": measure(), "on": on} for k, (icon, title, note, measure, on) in PARTS.items()]
+    found = [f for f in found if f["size"] > 100_000]
+    if "--json" in sys.argv:
+        return show(found)
+    for f in found:
+        print(f"{f['id']:12}{f['size'] / 1e6:9.1f} MB  {f['title']}")
+    print("Remove with: maxos-cleanup --remove ID..." if found else "There is nothing to clean up.")
+
+
+if __name__ == "__main__":
+    main()

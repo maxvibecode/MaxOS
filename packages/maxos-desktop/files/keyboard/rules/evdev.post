@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// "Sticky keys" in Settings: see compat/maxos
+! option = compat
+  maxos:sticky = +maxos(sticky)

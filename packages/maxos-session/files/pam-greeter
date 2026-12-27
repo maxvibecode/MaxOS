@@ -1,0 +1,6 @@
+#%PAM-1.0
+# The sign-in screen itself, which runs as its own user before anybody has signed in
+auth       required   pam_permit.so
+account    required   pam_permit.so
+session    required   pam_env.so conffile=/usr/share/maxos/login-env.conf
+@include common-session

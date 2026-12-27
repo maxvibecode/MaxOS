@@ -1,0 +1,14 @@
+[Unit]
+Description=Sign-in screen for one more person, on console %i
+After=systemd-user-sessions.service systemd-logind.service maxos-login.service
+Conflicts=getty@tty%i.service
+
+[Service]
+ExecStartPre=/usr/lib/maxos/greetd-config %i
+ExecStart=/usr/sbin/greetd --config /run/greetd/%i.toml
+# The sign-in screen ends when people go back to a session that runs already. greetd calls that a failure.
+SuccessExitStatus=1
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared

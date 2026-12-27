@@ -1,0 +1,2441 @@
+diff --git a/include/action.h b/include/action.h
+index b09aa35..9af80ca 100644
+--- a/include/action.h
++++ b/include/action.h
+@@ -26,6 +26,7 @@ struct action *action_create(const char *action_name);
+ const char *action_get_str(struct action *action, const char *key,
+ 	const char *default_value);
+ bool action_is_valid(struct action *action);
++bool actions_repeat(struct wl_list *actions);
+ bool action_is_show_menu(struct action *action);
+ 
+ void action_arg_add_str(struct action *action, const char *key, const char *value);
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index de2312e..05b6c31 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -7,6 +7,7 @@
+ #include <wlr/util/box.h>
+ #include <libxml/tree.h>
+ 
++#include "glass.h"
+ #include "common/border.h"
+ #include "common/font.h"
+ #include "common/node-type.h"
+@@ -116,6 +117,7 @@ struct rcxml {
+ 	bool ssd_keep_border;
+ 	bool shadows_enabled;
+ 	bool shadows_on_tiled;
++	struct glass_config glass;
+ 	struct font font_activewindow;
+ 	struct font font_inactivewindow;
+ 	struct font font_menuheader;
+diff --git a/include/foreign-toplevel/foreign.h b/include/foreign-toplevel/foreign.h
+index bc22677..9b0149e 100644
+--- a/include/foreign-toplevel/foreign.h
++++ b/include/foreign-toplevel/foreign.h
+@@ -4,10 +4,12 @@
+ 
+ struct view;
+ struct foreign_toplevel;
++struct wlr_foreign_toplevel_handle_v1;
+ 
+ struct foreign_toplevel *foreign_toplevel_create(struct view *view);
+ void foreign_toplevel_set_parent(struct foreign_toplevel *toplevel,
+ 	struct foreign_toplevel *parent);
+ void foreign_toplevel_destroy(struct foreign_toplevel *toplevel);
++struct wlr_foreign_toplevel_handle_v1 *foreign_toplevel_handle(struct foreign_toplevel *toplevel);
+ 
+ #endif /* LABWC_FOREIGN_TOPLEVEL_H */
+diff --git a/include/foreign-toplevel/wlr-foreign.h b/include/foreign-toplevel/wlr-foreign.h
+index 2da4475..009cee0 100644
+--- a/include/foreign-toplevel/wlr-foreign.h
++++ b/include/foreign-toplevel/wlr-foreign.h
+@@ -15,6 +15,7 @@ struct wlr_foreign_toplevel {
+ 		struct wl_listener request_fullscreen;
+ 		struct wl_listener request_activate;
+ 		struct wl_listener request_close;
++		struct wl_listener set_rectangle;
+ 		struct wl_listener handle_destroy;
+ 	} on;
+ 
+diff --git a/include/input/touch.h b/include/input/touch.h
+index 27e6a26..275496f 100644
+--- a/include/input/touch.h
++++ b/include/input/touch.h
+@@ -2,9 +2,15 @@
+ #ifndef LABWC_TOUCH_H
+ #define LABWC_TOUCH_H
+ 
++#include <stdbool.h>
++
+ struct seat;
++struct wlr_surface;
+ 
+ void touch_init(struct seat *seat);
+ void touch_finish(struct seat *seat);
+ 
++/* A finger was on this window a moment ago */
++bool touch_was_on(struct wlr_surface *surface);
++
+ #endif /* LABWC_TOUCH_H */
+diff --git a/include/labwc.h b/include/labwc.h
+index 87a4219..d310e66 100644
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -392,6 +392,11 @@ void desktop_update_top_layer_visibility(void);
+  */
+ void desktop_focus_topmost_view(void);
+ 
++/**
++ * desktop_forget_offer() - stop offering the focus to a view that goes away
++ */
++void desktop_forget_offer(struct view *view);
++
+ void seat_init(void);
+ void seat_finish(void);
+ void seat_reconfigure(void);
+diff --git a/include/output.h b/include/output.h
+index c17defa..3f8226e 100644
+--- a/include/output.h
++++ b/include/output.h
+@@ -17,6 +17,8 @@ struct output {
+ 	struct wlr_scene_tree *cycle_osd_tree;
+ 	struct wlr_scene_tree *session_lock_tree;
+ 	struct wlr_scene_buffer *workspace_osd;
++	/* The blurred wallpaper, see glass.c */
++	struct wlr_scene_optimized_blur *backdrop;
+ 
+ 	/* In output-relative scene coordinates */
+ 	struct wlr_box usable_area;
+diff --git a/include/regions.h b/include/regions.h
+index 1035400..d33ba40 100644
+--- a/include/regions.h
++++ b/include/regions.h
+@@ -12,6 +12,13 @@ struct wl_list;
+ struct wlr_box;
+ struct multi_rect;
+ 
++/*
++ * Snap layouts of the desktop shell are regions named "fine:x,y,width,height" in
++ * parts of REGION_FINE. regions_from_name() creates them when first asked.
++ */
++#define REGION_FINE 10000
++#define REGION_FINE_PREFIX "fine:"
++
+ /* Double use: rcxml.c for config and output.c for usage */
+ struct region {
+ 	struct wl_list link; /* struct rcxml.regions, struct output.regions */
+@@ -19,6 +26,7 @@ struct region {
+ 	char *name;
+ 	struct wlr_box geo;
+ 	struct wlr_box percentage;
++	int scale; /* what the numbers in percentage are parts of */
+ 	struct {
+ 		int x;
+ 		int y;
+diff --git a/include/ssd-internal.h b/include/ssd-internal.h
+index 600b907..25146e2 100644
+--- a/include/ssd-internal.h
++++ b/include/ssd-internal.h
+@@ -2,6 +2,7 @@
+ #ifndef LABWC_SSD_INTERNAL_H
+ #define LABWC_SSD_INTERNAL_H
+ 
++#include "config.h"
+ #include <wlr/util/box.h>
+ #include "common/border.h"
+ #include "theme.h"
+@@ -124,7 +125,13 @@ struct ssd {
+ 			struct wlr_scene_tree *tree;
+ 			struct wlr_scene_buffer *top, *bottom, *left, *right,
+ 				*top_left, *top_right, *bottom_left, *bottom_right;
++#if MAXWM_GLASS
++			struct wlr_scene_shadow *soft;
++#endif
+ 		} subtrees[2]; /* indexed by enum ssd_active_state */
++#if MAXWM_GLASS
++		struct wlr_scene_blur *blur; /* behind the whole window */
++#endif
+ 	} shadow;
+ 
+ 	/*
+@@ -135,6 +142,10 @@ struct ssd {
+ 	struct border margin;
+ };
+ 
++/* The program's icon at the left end of the title bar */
++#define SSD_ICON_X 10
++#define SSD_ICON_SIZE(height) ((height) * 5 / 9 + 1)
++
+ struct ssd_button {
+ 	struct wlr_scene_node *node;
+ 	enum lab_node_type type;
+diff --git a/include/view.h b/include/view.h
+index 46943ab..867907f 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -7,6 +7,7 @@
+ #include <wayland-util.h>
+ #include <wlr/util/box.h>
+ #include <xkbcommon/xkbcommon.h>
++#include "glass.h"
+ #include "common/edge.h"
+ #include "config.h"
+ #include "config/types.h"
+@@ -103,6 +104,8 @@ struct mappable {
+ struct view_size_hints {
+ 	int min_width;
+ 	int min_height;
++	int max_width;
++	int max_height;
+ 	int width_inc;
+ 	int height_inc;
+ 	int base_width;
+@@ -247,6 +250,16 @@ struct view {
+ 	struct wl_event_source *pending_configure_timeout;
+ 
+ 	struct ssd *ssd;
++	/* Buttons the program doesn't want in its title bar */
++	bool no_minimize, no_maximize;
++
++	/* Animations, see anim.c */
++	enum anim_pending anim_pending;
++	struct picture *anim_before;
++	int64_t anim_before_time;
++	/* Place of the taskbar button in layout coordinates, may be empty */
++	struct wlr_box taskbar_box;
++
+ 	struct resize_indicator {
+ 		int width, height;
+ 		struct wlr_scene_tree *tree;
+@@ -624,6 +637,10 @@ void view_set_icon(struct view *view, const char *icon_name,
+ struct view_size_hints view_get_size_hints(struct view *view);
+ void view_adjust_size(struct view *view, int *w, int *h);
+ 
++/* The program doesn't let anybody change the size of this window */
++bool view_is_fixed_size(struct view *view);
++bool view_can_maximize(struct view *view);
++
+ void view_evacuate_region(struct view *view);
+ void view_on_output_destroy(struct view *view);
+ void view_update_visibility(struct view *view);
+diff --git a/include/xwayland.h b/include/xwayland.h
+index 379a2e8..2b22beb 100644
+--- a/include/xwayland.h
++++ b/include/xwayland.h
+@@ -46,6 +46,7 @@ struct xwayland_view {
+ 	struct wl_listener dissociate;
+ 	struct wl_listener request_above;
+ 	struct wl_listener request_activate;
++	struct wl_listener request_demands_attention;
+ 	struct wl_listener request_close;
+ 	struct wl_listener request_configure;
+ 	struct wl_listener set_class;
+diff --git a/meson.build b/meson.build
+index c1f83a5..fab645b 100644
+--- a/meson.build
++++ b/meson.build
+@@ -56,6 +56,13 @@ wlroots = dependency(
+   version: ['>=0.20.1', '<0.21.0'],
+ )
+ 
++if get_option('glass')
++  scenefx = dependency(
++    'scenefx-0.5',
++    default_options: ['default_library=static', 'examples=false'],
++  )
++endif
++
+ wlroots_has_xwayland = wlroots.get_variable('have_xwayland') == 'true'
+ have_libsfdo = not get_option('icon').disabled()
+ 
+@@ -116,6 +123,7 @@ else
+ endif
+ conf_data = configuration_data()
+ conf_data.set10('HAVE_XWAYLAND', have_xwayland)
++conf_data.set10('MAXWM_GLASS', get_option('glass'))
+ 
+ if get_option('svg').disabled()
+   have_rsvg = false
+@@ -154,7 +162,12 @@ else
+   conf_data.set('HAVE_NLS', 0)
+ endif
+ 
+-labwc_inc = include_directories('include')
++if get_option('glass')
++  # include/shim replaces wlroots' scene graph header with SceneFX's
++  labwc_inc = include_directories('include/shim', 'include')
++else
++  labwc_inc = include_directories('include')
++endif
+ 
+ subdir('protocols')
+ 
+@@ -175,6 +188,10 @@ labwc_deps = [
+   math,
+   png,
+ ]
++if get_option('glass')
++  # Before wlroots, so that its scene graph functions are used
++  labwc_deps = [scenefx] + labwc_deps
++endif
+ if have_rsvg
+   labwc_deps += [
+     svg,
+diff --git a/meson_options.txt b/meson_options.txt
+index e059220..97949e4 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -1,5 +1,6 @@
+ option('man-pages', type: 'feature', value: 'auto', description: 'Generate and install man pages')
+ option('xwayland', type: 'feature', value: 'auto', description: 'Enable support for X11 applications')
++option('glass', type: 'boolean', value: false, description: 'Draw with SceneFX: blur, soft shadows, rounded corners, animations')
+ option('svg', type: 'feature', value: 'enabled', description: 'Enable svg window buttons')
+ option('icon', type: 'feature', value: 'enabled', description: 'Enable window icons')
+ option('labnag', type: 'feature', value: 'auto', description: 'Build labnag notification daemon')
+diff --git a/protocols/meson.build b/protocols/meson.build
+index 928bd60..27fb71e 100644
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -14,6 +14,7 @@ wayland_scanner_server = generator(
+ )
+ 
+ server_protocols = [
++	'maxos-shell-v1.xml',
+ 	'wlr-layer-shell-unstable-v1.xml',
+ 	'wlr-output-power-management-unstable-v1.xml',
+ ]
+diff --git a/src/action.c b/src/action.c
+index 4a1bd11..5ca6bdf 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -25,6 +25,7 @@
+ #include "input/key-state.h"
+ #include "labwc.h"
+ #include "magnifier.h"
++#include "maxos-shell.h"
+ #include "menu/menu.h"
+ #include "output.h"
+ #include "output-virtual.h"
+@@ -138,6 +139,7 @@ struct action_arg_list {
+ 	X(ZOOM_IN, "ZoomIn") \
+ 	X(ZOOM_OUT, "ZoomOut") \
+ 	X(TOGGLE_SHOW_DESKTOP, "ToggleShowDesktop") \
++	X(SHELL_ACTION, "ShellAction") \
+ 	X(WARP_CURSOR, "WarpCursor") \
+ 	X(HIDE_CURSOR, "HideCursor") \
+ 	X(DEBUG_TOGGLE_KEY_STATE_INDICATOR, "DebugToggleKeyStateIndicator")
+@@ -530,6 +532,12 @@ action_arg_from_xml_node(struct action *action, const char *nodename, const char
+ 			goto cleanup;
+ 		}
+ 		break;
++	case ACTION_TYPE_SHELL_ACTION:
++		if (!strcmp(argument, "to")) {
++			action_arg_add_str(action, argument, content);
++			goto cleanup;
++		}
++		break;
+ 	case ACTION_TYPE_WARP_CURSOR:
+ 		if (!strcmp(argument, "to") || !strcmp(argument, "x") || !strcmp(argument, "y")) {
+ 			action_arg_add_str(action, argument, content);
+@@ -624,6 +632,40 @@ action_branches_are_valid(struct action *action)
+ }
+ 
+ /* Checks for *required* arguments */
++/*
++ * Whether a held key may do this again and again. Only what goes on step by
++ * step: Alt+F4, held a little too long, would close one window after another.
++ */
++bool
++actions_repeat(struct wl_list *actions)
++{
++	struct action *action;
++	wl_list_for_each(action, actions, link) {
++		const char *to;
++		switch (action->type) {
++		case ACTION_TYPE_NEXT_WINDOW:
++		case ACTION_TYPE_PREVIOUS_WINDOW:
++		case ACTION_TYPE_NEXT_WINDOW_IMMEDIATE:
++		case ACTION_TYPE_PREVIOUS_WINDOW_IMMEDIATE:
++		case ACTION_TYPE_MOVE_RELATIVE:
++		case ACTION_TYPE_RESIZE_RELATIVE:
++		case ACTION_TYPE_GO_TO_DESKTOP:
++		case ACTION_TYPE_ZOOM_IN:
++		case ACTION_TYPE_ZOOM_OUT:
++			break;
++		case ACTION_TYPE_SHELL_ACTION:
++			to = action_get_str(action, "to", "");
++			if (!strcmp(to, "volume:up") || !strcmp(to, "volume:down") || !strncmp(to, "brightness:", 11)) {
++				break;
++			}
++			return false;
++		default:
++			return false;
++		}
++	}
++	return true;
++}
++
+ bool
+ action_is_valid(struct action *action)
+ {
+@@ -642,6 +684,9 @@ action_is_valid(struct action *action)
+ 		arg_name = "direction";
+ 		arg_type = LAB_ACTION_ARG_INT;
+ 		break;
++	case ACTION_TYPE_SHELL_ACTION:
++		arg_name = "to";
++		break;
+ 	case ACTION_TYPE_SHOW_MENU:
+ 		arg_name = "menu";
+ 		break;
+@@ -1125,6 +1170,7 @@ run_action(struct view *view, struct action *action,
+ 			bool combine = action_get_bool(action, "combine", false);
+ 			view_snap_to_edge(view, edge, /*across_outputs*/ true,
+ 				combine);
++			maxos_shell_view_snapped(view);
+ 		}
+ 		break;
+ 	case ACTION_TYPE_GROW_TO_EDGE:
+@@ -1596,6 +1642,9 @@ run_action(struct view *view, struct action *action,
+ 	case ACTION_TYPE_TOGGLE_SHOW_DESKTOP:
+ 		show_desktop_toggle();
+ 		break;
++	case ACTION_TYPE_SHELL_ACTION:
++		maxos_shell_action(action_get_str(action, "to", ""));
++		break;
+ 	case ACTION_TYPE_WARP_CURSOR: {
+ 		const char *to = action_get_str(action, "to", "output");
+ 		const char *x = action_get_str(action, "x", "center");
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 3276124..b0786b3 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1129,6 +1129,14 @@ set_hdr_mode(const char *str, enum render_bit_depth *variable)
+ 	}
+ }
+ 
++/* Settings below <glass> are read by glass.c */
++static bool
++string_ends_with_glass(const char *nodename)
++{
++	size_t length = strlen(nodename);
++	return length > 6 && !strcasecmp(nodename + length - 6, ".glass");
++}
++
+ /* Returns true if the node's children should also be traversed */
+ static bool
+ entry(xmlNode *node, char *nodename, char *content)
+@@ -1246,6 +1254,13 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		set_bool(content, &rc.shadows_enabled);
+ 	} else if (!strcasecmp(nodename, "dropShadowsOnTiled.theme")) {
+ 		set_bool(content, &rc.shadows_on_tiled);
++	} else if (string_ends_with_glass(nodename)) {
++		char *name = xstrdup(nodename);
++		string_truncate_at_pattern(name, ".glass");
++		if (!glass_config_entry(&rc.glass, name, content)) {
++			wlr_log(WLR_ERROR, "Unknown glass setting %s", name);
++		}
++		zfree(name);
+ 	} else if (!strcasecmp(nodename, "followMouse.focus")) {
+ 		set_bool(content, &rc.focus_follow_mouse);
+ 	} else if (!strcasecmp(nodename, "followMouseRequiresMovement.focus")) {
+@@ -1578,6 +1593,7 @@ rcxml_init(void)
+ 	rc.corner_radius = 8;
+ 	rc.shadows_enabled = false;
+ 	rc.shadows_on_tiled = false;
++	glass_config_init(&rc.glass);
+ 
+ 	rc.gap = 0;
+ 	rc.adaptive_sync = LAB_ADAPTIVE_SYNC_DISABLED;
+diff --git a/src/cycle/cycle.c b/src/cycle/cycle.c
+index c687ff4..55680b8 100644
+--- a/src/cycle/cycle.c
++++ b/src/cycle/cycle.c
+@@ -11,6 +11,7 @@
+ #include "config/rcxml.h"
+ #include "config/types.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "node.h"
+ #include "output.h"
+ #include "scaled-buffer/scaled-font-buffer.h"
+@@ -177,6 +178,9 @@ cycle_begin(enum lab_cycle_dir direction,
+ 	/* Pre-select the next view in the given direction */
+ 	server.cycle.selected_view = get_next_selected_view(direction);
+ 
++	/* Open menus and panels close; they would keep the keyboard for themselves */
++	maxos_shell_pressed(NULL);
++
+ 	seat_focus_override_begin(&server.seat,
+ 		LAB_INPUT_STATE_CYCLE, LAB_CURSOR_DEFAULT);
+ 	update_cycle();
+diff --git a/src/cycle/osd-thumbnail.c b/src/cycle/osd-thumbnail.c
+index defedf0..6bfced5 100644
+--- a/src/cycle/osd-thumbnail.c
++++ b/src/cycle/osd-thumbnail.c
+@@ -13,6 +13,7 @@
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
+ #include "cycle.h"
++#include "glass.h"
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
+@@ -25,7 +26,7 @@ struct cycle_osd_thumbnail_item {
+ 	struct cycle_osd_item base;
+ 	struct scaled_font_buffer *normal_label;
+ 	struct scaled_font_buffer *active_label;
+-	struct lab_scene_rect *active_bg;
++	struct wlr_scene_tree *active_bg;
+ };
+ 
+ static void
+@@ -107,7 +108,7 @@ render_thumb(struct output *output, struct view *view)
+ static struct scaled_font_buffer *
+ create_label(struct wlr_scene_tree *parent, struct view *view,
+ 		struct window_switcher_thumbnail_theme *switcher_theme,
+-		const float *text_color, const float *bg_color, int y)
++		const float *text_color, const float *bg_color, int x, int y)
+ {
+ 	struct buf buf = BUF_INIT;
+ 	cycle_osd_field_set_custom(&buf, view,
+@@ -115,11 +116,10 @@ create_label(struct wlr_scene_tree *parent, struct view *view,
+ 	struct scaled_font_buffer *buffer =
+ 		scaled_font_buffer_create(parent);
+ 	scaled_font_buffer_update(buffer, buf.data,
+-		switcher_theme->item_width - 2 * switcher_theme->item_padding,
++		switcher_theme->item_width - switcher_theme->item_padding - x,
+ 		&rc.font_osd, text_color, bg_color);
+ 	buf_reset(&buf);
+-	wlr_scene_node_set_position(&buffer->scene_buffer->node,
+-		(switcher_theme->item_width - buffer->width) / 2, y);
++	wlr_scene_node_set_position(&buffer->scene_buffer->node, x, y - buffer->height / 2);
+ 	return buffer;
+ }
+ 
+@@ -131,12 +131,13 @@ create_item_scene(struct wlr_scene_tree *parent, struct view *view,
+ 	struct window_switcher_thumbnail_theme *switcher_theme =
+ 		&theme->osd_window_switcher_thumbnail;
+ 	int padding = theme->border_width + switcher_theme->item_padding;
+-	int title_y = switcher_theme->item_height - padding - switcher_theme->title_height;
++	int icon_size = switcher_theme->item_icon_size;
++	int head = MAX(icon_size, switcher_theme->title_height) + padding + 8;
+ 	struct wlr_box thumb_bounds = {
+ 		.x = padding,
+-		.y = padding,
++		.y = head,
+ 		.width = switcher_theme->item_width - 2 * padding,
+-		.height = title_y - 2 * padding,
++		.height = switcher_theme->item_height - head - padding,
+ 	};
+ 	if (thumb_bounds.width <= 0 || thumb_bounds.height <= 0) {
+ 		wlr_log(WLR_ERROR, "too small thumbnail area");
+@@ -151,15 +152,11 @@ create_item_scene(struct wlr_scene_tree *parent, struct view *view,
+ 	item->base.view = view;
+ 
+ 	/* background for selected item */
+-	struct lab_scene_rect_options opts = {
+-		.border_colors = (float *[1]) { switcher_theme->item_active_border_color },
+-		.nr_borders = 1,
+-		.border_width = switcher_theme->item_active_border_width,
+-		.bg_color = switcher_theme->item_active_bg_color,
+-		.width = switcher_theme->item_width,
+-		.height = switcher_theme->item_height,
+-	};
+-	item->active_bg = lab_scene_rect_create(tree, &opts);
++	int radius = MAX(rc.corner_radius - 2, 0);
++	item->active_bg = glass_sheet_create(tree, switcher_theme->item_width,
++		switcher_theme->item_height, radius, switcher_theme->item_active_bg_color,
++		switcher_theme->item_active_border_color,
++		switcher_theme->item_active_border_width, /* panel */ false);
+ 
+ 	/* hitbox for mouse clicks */
+ 	lab_wlr_scene_rect_create(tree, switcher_theme->item_width,
+@@ -178,24 +175,23 @@ create_item_scene(struct wlr_scene_tree *parent, struct view *view,
+ 			thumb_box.width, thumb_box.height);
+ 		wlr_scene_node_set_position(&thumb_scene_buffer->node,
+ 			thumb_box.x, thumb_box.y);
++		glass_round_buffer(thumb_scene_buffer, radius / 2);
+ 	}
+ 
+ 	/* title */
++	int title_x = padding + icon_size + 8, title_y = padding + icon_size / 2;
+ 	item->normal_label = create_label(tree, view,
+ 		switcher_theme, theme->osd_label_text_color,
+-		theme->osd_bg_color, title_y);
++		theme->osd_bg_color, title_x, title_y);
+ 	item->active_label = create_label(tree, view,
+ 		switcher_theme, theme->osd_label_text_color,
+-		switcher_theme->item_active_bg_color, title_y);
++		switcher_theme->item_active_bg_color, title_x, title_y);
+ 
+ 	/* icon */
+-	int icon_size = switcher_theme->item_icon_size;
+ 	struct scaled_icon_buffer *icon_buffer =
+ 		scaled_icon_buffer_create(tree, icon_size, icon_size);
+ 	scaled_icon_buffer_set_view(icon_buffer, view);
+-	int x = (switcher_theme->item_width - icon_size) / 2;
+-	int y = title_y - padding - icon_size + 10; /* slide by 10px */
+-	wlr_scene_node_set_position(&icon_buffer->scene_buffer->node, x, y);
++	wlr_scene_node_set_position(&icon_buffer->scene_buffer->node, padding, padding);
+ 
+ 	return item;
+ }
+@@ -283,24 +279,18 @@ cycle_osd_thumbnail_init(struct cycle_osd_output *osd_output)
+ 		switcher_theme->item_active_bg_color);
+ 
+ 	/* background */
+-	struct lab_scene_rect_options bg_opts = {
+-		.border_colors = (float *[1]) { theme->osd_border_color },
+-		.nr_borders = 1,
+-		.border_width = theme->osd_border_width,
+-		.bg_color = theme->osd_bg_color,
+-		.width = items_width + 2 * padding,
+-		.height = items_height + 2 * padding,
+-	};
+-	struct lab_scene_rect *bg =
+-		lab_scene_rect_create(osd_output->tree, &bg_opts);
+-	wlr_scene_node_lower_to_bottom(&bg->tree->node);
++	int bg_width = items_width + 2 * padding, bg_height = items_height + 2 * padding;
++	struct wlr_scene_tree *bg = glass_sheet_create(osd_output->tree,
++		bg_width, bg_height, rc.corner_radius + 4, theme->osd_bg_color,
++		theme->osd_border_color, theme->osd_border_width, /* panel */ true);
++	wlr_scene_node_lower_to_bottom(&bg->node);
+ 
+ 	/* center */
+ 	struct wlr_box output_box;
+ 	wlr_output_layout_get_box(server.output_layout, output->wlr_output,
+ 		&output_box);
+-	int lx = output_box.x + (output_box.width - bg_opts.width) / 2;
+-	int ly = output_box.y + (output_box.height - bg_opts.height) / 2;
++	int lx = output_box.x + (output_box.width - bg_width) / 2;
++	int ly = output_box.y + (output_box.height - bg_height) / 2;
+ 	wlr_scene_node_set_position(&osd_output->tree->node, lx, ly);
+ }
+ 
+@@ -312,7 +302,7 @@ cycle_osd_thumbnail_update(struct cycle_osd_output *osd_output)
+ 	struct cycle_osd_thumbnail_item *item;
+ 	wl_list_for_each(item, &osd_output->items, base.link) {
+ 		bool active = (item->base.view == server.cycle.selected_view);
+-		wlr_scene_node_set_enabled(&item->active_bg->tree->node, active);
++		wlr_scene_node_set_enabled(&item->active_bg->node, active);
+ 		wlr_scene_node_set_enabled(
+ 			&item->active_label->scene_buffer->node, active);
+ 		wlr_scene_node_set_enabled(
+diff --git a/src/desktop.c b/src/desktop.c
+index 57ef9e3..127adfa 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -45,10 +45,72 @@ desktop_arrange_all_views(void)
+ 	}
+ }
+ 
++/*
++ * Programs that take the focus by themselves, like everything that runs in
++ * Wine, can decline an offer because they are just opening or closing another
++ * window. Nobody would offer it again, and the window in front would have no
++ * keyboard. So look a moment later, and offer it again unless the keyboard has
++ * gone somewhere else in the meantime.
++ */
++static struct {
++	struct view *view;
++	struct wlr_surface *before; /* only compared, it may be gone */
++	struct wl_event_source *timer;
++	int left;
++} offer;
++
++static int
++handle_offer_timer(void *data)
++{
++	struct view *view = offer.view;
++	struct wlr_surface *focused =
++		server.seat.wlr_seat->keyboard_state.focused_surface;
++	bool moved = focused != offer.before && focused && focused->mapped;
++
++	if (!view || !view->mapped || view->minimized || moved
++			|| focused == view->surface
++			|| server.input_mode == LAB_INPUT_STATE_CYCLE) {
++		offer.view = NULL;
++		return 0;
++	}
++	view_offer_focus(view);
++	if (--offer.left > 0) {
++		wl_event_source_timer_update(offer.timer, 200);
++	} else {
++		offer.view = NULL;
++	}
++	return 0;
++}
++
++static void
++offer_focus(struct view *view)
++{
++	if (!offer.timer) {
++		offer.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_offer_timer, NULL);
++	}
++	if (offer.timer) {
++		offer.view = view;
++		offer.before = server.seat.wlr_seat->keyboard_state.focused_surface;
++		offer.left = 3;
++		wl_event_source_timer_update(offer.timer, 80);
++	}
++	view_offer_focus(view);
++}
++
++void
++desktop_forget_offer(struct view *view)
++{
++	if (offer.view == view) {
++		offer.view = NULL;
++	}
++}
++
+ static void
+ set_or_offer_focus(struct view *view)
+ {
+ 	struct seat *seat = &server.seat;
++	offer.view = NULL;
+ 	switch (view_wants_focus(view)) {
+ 	case VIEW_WANTS_FOCUS_ALWAYS:
+ 		if (view->surface != seat->wlr_seat->keyboard_state.focused_surface) {
+@@ -56,6 +118,10 @@ set_or_offer_focus(struct view *view)
+ 		}
+ 		break;
+ 	case VIEW_WANTS_FOCUS_LIKELY:
++		if (view->surface != seat->wlr_seat->keyboard_state.focused_surface) {
++			offer_focus(view);
++		}
++		break;
+ 	case VIEW_WANTS_FOCUS_UNLIKELY:
+ 		if (view->surface != seat->wlr_seat->keyboard_state.focused_surface) {
+ 			view_offer_focus(view);
+diff --git a/src/foreign-toplevel/foreign.c b/src/foreign-toplevel/foreign.c
+index 4290ffd..14d9c0f 100644
+--- a/src/foreign-toplevel/foreign.c
++++ b/src/foreign-toplevel/foreign.c
+@@ -26,6 +26,12 @@ foreign_toplevel_create(struct view *view)
+ 	return toplevel;
+ }
+ 
++struct wlr_foreign_toplevel_handle_v1 *
++foreign_toplevel_handle(struct foreign_toplevel *toplevel)
++{
++	return toplevel ? toplevel->wlr_toplevel.handle : NULL;
++}
++
+ void
+ foreign_toplevel_set_parent(struct foreign_toplevel *toplevel, struct foreign_toplevel *parent)
+ {
+diff --git a/src/foreign-toplevel/wlr-foreign.c b/src/foreign-toplevel/wlr-foreign.c
+index 3e589ef..def7837 100644
+--- a/src/foreign-toplevel/wlr-foreign.c
++++ b/src/foreign-toplevel/wlr-foreign.c
+@@ -2,6 +2,8 @@
+ #include "foreign-toplevel/wlr-foreign.h"
+ #include <assert.h>
+ #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
++#include <wlr/types/wlr_layer_shell_v1.h>
++#include <wlr/types/wlr_scene.h>
+ #include "common/macros.h"
+ #include "labwc.h"
+ #include "output.h"
+@@ -18,6 +20,26 @@ handle_request_minimize(struct wl_listener *listener, void *data)
+ 	view_minimize(wlr_toplevel->view, event->minimized);
+ }
+ 
++static void
++handle_set_rectangle(struct wl_listener *listener, void *data)
++{
++	struct wlr_foreign_toplevel *wlr_toplevel =
++		wl_container_of(listener, wlr_toplevel, on.set_rectangle);
++	struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
++	struct wlr_box *box = &wlr_toplevel->view->taskbar_box;
++
++	*box = (struct wlr_box){ event->x, event->y, event->width, event->height };
++	struct wlr_layer_surface_v1 *layer =
++		wlr_layer_surface_v1_try_from_wlr_surface(event->surface);
++	struct wlr_scene_tree *tree = layer ? layer->surface->data : NULL;
++	int x = 0, y = 0;
++	if (tree) {
++		wlr_scene_node_coords(&tree->node, &x, &y);
++	}
++	box->x += x;
++	box->y += y;
++}
++
+ static void
+ handle_request_maximize(struct wl_listener *listener, void *data)
+ {
+@@ -71,6 +93,7 @@ handle_handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&wlr_toplevel->on.request_fullscreen.link);
+ 	wl_list_remove(&wlr_toplevel->on.request_activate.link);
+ 	wl_list_remove(&wlr_toplevel->on.request_close.link);
++	wl_list_remove(&wlr_toplevel->on.set_rectangle.link);
+ 	wl_list_remove(&wlr_toplevel->on.handle_destroy.link);
+ 
+ 	/* Compositor side state changes */
+@@ -211,6 +234,7 @@ wlr_foreign_toplevel_init(struct wlr_foreign_toplevel *wlr_toplevel,
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_fullscreen);
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_activate);
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_close);
++	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, set_rectangle);
+ 	wlr_toplevel->on.handle_destroy.notify = handle_handle_destroy;
+ 	wl_signal_add(&wlr_toplevel->handle->events.destroy, &wlr_toplevel->on.handle_destroy);
+ 
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index 5a169bd..f256186 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -29,6 +29,7 @@
+ #include "input/tablet.h"
+ #include "input/touch.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "layers.h"
+ #include "menu/menu.h"
+ #include "output.h"
+@@ -1176,6 +1177,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
+ 
++	maxos_shell_pressed(ctx.surface);
++
+ 	if (ctx.view || ctx.surface) {
+ 		/* Store cursor context for later action processing */
+ 		cursor_context_save(&seat->pressed, &ctx);
+diff --git a/src/input/gestures.c b/src/input/gestures.c
+index 6b488ed..78a5eec 100644
+--- a/src/input/gestures.c
++++ b/src/input/gestures.c
+@@ -5,6 +5,7 @@
+ #include "common/macros.h"
+ #include "labwc.h"
+ #include "idle.h"
++#include "swipe.h"
+ 
+ static void
+ handle_pinch_begin(struct wl_listener *listener, void *data)
+@@ -55,6 +56,9 @@ handle_swipe_begin(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (swipe_begin(event->fingers)) {
++		return;
++	}
+ 	wlr_pointer_gestures_v1_send_swipe_begin(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->fingers);
+ }
+@@ -68,6 +72,9 @@ handle_swipe_update(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (swipe_update(event->dx, event->dy)) {
++		return;
++	}
+ 	wlr_pointer_gestures_v1_send_swipe_update(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->dx, event->dy);
+ }
+@@ -81,6 +88,9 @@ handle_swipe_end(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (swipe_end(event->cancelled)) {
++		return;
++	}
+ 	wlr_pointer_gestures_v1_send_swipe_end(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->cancelled);
+ }
+diff --git a/src/input/ime.c b/src/input/ime.c
+index 1758d1c..04d1862 100644
+--- a/src/input/ime.c
++++ b/src/input/ime.c
+@@ -3,6 +3,9 @@
+ 
+ #include "input/ime.h"
+ #include <assert.h>
++#include <libinput.h>
++#include <linux/input-event-codes.h>
++#include <wlr/backend/libinput.h>
+ #include <wlr/types/wlr_input_method_v2.h>
+ #include <wlr/types/wlr_layer_shell_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
+@@ -14,7 +17,9 @@
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
+ #include "input/keyboard.h"
++#include "input/touch.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "node.h"
+ #include "output.h"
+ 
+@@ -98,6 +103,54 @@ input_method_keyboard_grab_forward_key(struct keyboard *keyboard,
+ 	}
+ }
+ 
++/* A touch screen and nothing to type on. A power button is a "keyboard" as well. */
++static bool
++on_a_tablet(struct seat *seat)
++{
++	bool touch = false;
++	struct input *input;
++	wl_list_for_each(input, &seat->inputs, link) {
++		struct wlr_input_device *device = input->wlr_input_device;
++		touch |= device->type == WLR_INPUT_DEVICE_TOUCH;
++		if (device->type == WLR_INPUT_DEVICE_KEYBOARD
++				&& wlr_input_device_is_libinput(device)) {
++			struct libinput_device *keys =
++				wlr_libinput_get_device_handle(device);
++			if (keys && libinput_device_keyboard_has_key(keys, KEY_A) > 0
++					&& libinput_device_keyboard_has_key(keys, KEY_SPACE) > 0) {
++				return false;
++			}
++		}
++	}
++	return touch;
++}
++
++/*
++ * Without an input method, the shell of a tablet opens its keyboard when
++ * somebody taps into a text field, and closes it after that.
++ */
++static void
++tell_shell(struct input_method_relay *relay, bool enabled)
++{
++	if (relay->input_method || !on_a_tablet(relay->seat)) {
++		return;
++	}
++	if (enabled) {
++		if (touch_was_on(relay->focused_surface)) {
++			maxos_shell_text(true);
++		}
++		return;
++	}
++	struct text_input *text_input;
++	wl_list_for_each(text_input, &relay->text_inputs, link) {
++		if (text_input->input->focused_surface
++				&& text_input->input->current_enabled) {
++			return;
++		}
++	}
++	maxos_shell_text(false);
++}
++
+ /*
+  * update_text_inputs_focused_surface() should be called beforehand to set
+  * right text-inputs to choose from.
+@@ -156,7 +209,8 @@ update_text_inputs_focused_surface(struct input_method_relay *relay)
+ 		struct wlr_text_input_v3 *input = text_input->input;
+ 
+ 		struct wlr_surface *new_focused_surface;
+-		if (relay->input_method && relay->focused_surface
++		if ((relay->input_method || on_a_tablet(relay->seat))
++				&& relay->focused_surface
+ 				&& SAME_CLIENT(input, relay->focused_surface)) {
+ 			new_focused_surface = relay->focused_surface;
+ 		} else {
+@@ -489,6 +543,7 @@ handle_text_input_enable(struct wl_listener *listener, void *data)
+ 		update_popups_position(relay);
+ 		send_state_to_input_method(relay);
+ 	}
++	tell_shell(relay, true);
+ }
+ 
+ static void
+@@ -502,6 +557,7 @@ handle_text_input_disable(struct wl_listener *listener, void *data)
+ 	 * doesn't deactivate the input-method.
+ 	 */
+ 	update_active_text_input(text_input->relay);
++	tell_shell(text_input->relay, false);
+ }
+ 
+ static void
+@@ -528,6 +584,7 @@ handle_text_input_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&text_input->destroy.link);
+ 	wl_list_remove(&text_input->link);
+ 	update_active_text_input(text_input->relay);
++	tell_shell(text_input->relay, false);
+ 	free(text_input);
+ }
+ 
+@@ -626,4 +683,5 @@ input_method_relay_set_focus(struct input_method_relay *relay,
+ 
+ 	update_text_inputs_focused_surface(relay);
+ 	update_active_text_input(relay);
++	tell_shell(relay, false);
+ }
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index 78dfbb4..591d2ed 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -7,6 +7,7 @@
+ #include <wlr/interfaces/wlr_keyboard.h>
+ #include <wlr/types/wlr_keyboard_group.h>
+ #include <wlr/types/wlr_seat.h>
++#include "attention.h"
+ #include "action.h"
+ #include "common/macros.h"
+ #include "config/keybind.h"
+@@ -16,6 +17,8 @@
+ #include "input/ime.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "shortcuts-inhibit.h"
++#include "maxos-shell.h"
+ #include "menu/menu.h"
+ #include "session-lock.h"
+ #include "view.h"
+@@ -48,6 +51,9 @@ static bool should_cancel_cycling_on_next_key_release;
+ 
+ static struct keybind *cur_keybind;
+ 
++/* While a held key comes around again */
++static bool repeating;
++
+ /* Called on --reconfigure to prevent segfault when handling release keybinds */
+ void
+ keyboard_reset_current_keybind(void)
+@@ -140,6 +146,7 @@ handle_modifiers(struct wl_listener *listener, void *data)
+ 	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
+ 
+ 	key_state_indicator_update(seat);
++	maxos_shell_keyboard_layout_changed();
+ 
+ 	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
+ 		/* Any change to the modifier state re-enable region snap */
+@@ -207,6 +214,9 @@ match_keybinding_for_sym(uint32_t modifiers,
+ 			if (view_inhibits_actions(server.active_view, &keybind->actions)) {
+ 				continue;
+ 			}
++			if (shortcuts_inhibited() && !actions_contain_toggle_keybinds(&keybind->actions)) {
++				continue;
++			}
+ 		}
+ 		if (sym == XKB_KEY_NoSymbol) {
+ 			/* Use keycodes */
+@@ -507,6 +517,11 @@ handle_compositor_keybindings(struct keyboard *keyboard,
+ 	key_state_set_pressed(event->keycode,
+ 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
+ 
++	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && !keyinfo.is_modifier && keyinfo.translated.nr_syms) {
++		attention_key(keyinfo.translated.syms[0], keyinfo.modifiers
++			& (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO));
++	}
++
+ 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+ 		if (cur_keybind && cur_keybind->on_release) {
+ 			key_state_bound_key_remove(event->keycode);
+@@ -556,7 +571,7 @@ handle_compositor_keybindings(struct keyboard *keyboard,
+ 		 * 'pressed-sent' keys to the new surface.
+ 		 */
+ 		key_state_store_pressed_key_as_bound(event->keycode);
+-		if (!cur_keybind->on_release) {
++		if (!cur_keybind->on_release && (!repeating || actions_repeat(&cur_keybind->actions))) {
+ 			actions_run(NULL, &cur_keybind->actions, NULL);
+ 		}
+ 		return LAB_KEY_HANDLED_TRUE;
+@@ -578,7 +593,9 @@ handle_keybind_repeat(void *data)
+ 		.state = WL_KEYBOARD_KEY_STATE_PRESSED
+ 	};
+ 
++	repeating = true;
+ 	handle_compositor_keybindings(keyboard, &event);
++	repeating = false;
+ 	int next_repeat_ms = 1000 / keyboard->keybind_repeat_rate;
+ 	wl_event_source_timer_update(keyboard->keybind_repeat,
+ 		next_repeat_ms);
+diff --git a/src/input/touch.c b/src/input/touch.c
+index a619653..59d905e 100644
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -1,7 +1,12 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "input/touch.h"
++#include <math.h>
++#include <string.h>
++#include <time.h>
+ #include <wayland-util.h>
++#include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_layer_shell_v1.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/types/wlr_touch.h>
+@@ -15,6 +20,8 @@
+ #include "config/touch.h"
+ #include "idle.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
++#include "session-lock.h"
+ #include "ssd.h"
+ #include "view.h"
+ 
+@@ -24,9 +31,121 @@ struct touch_point {
+ 	double x_offset;
+ 	double y_offset;
+ 	struct wlr_surface *surface;
++	bool rested; /* has become a right click */
+ 	struct wl_list link; /* seat.touch_points */
+ };
+ 
++/*
++ * A finger that rests on something is a right click, in every program. This
++ * happens a little earlier than GTK and Firefox would do it by themselves.
++ */
++#define REST_MS 460
++#define REST_SLOP 12.0
++
++/* The last touch, only to compare it */
++static struct wlr_surface *last_surface;
++static uint32_t last_touch;
++
++static uint32_t
++time_now(void)
++{
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++bool
++touch_was_on(struct wlr_surface *surface)
++{
++	return surface && surface == last_surface && time_now() - last_touch < 1200;
++}
++
++static struct {
++	struct wl_event_source *timer;
++	struct seat *seat;
++	struct touch_point *point;
++	struct wlr_touch *touch;
++	double x, y; /* as the device says it, 0 to 1 */
++	double lx, ly;
++} rest;
++
++static void
++rest_stop(void)
++{
++	if (rest.point) {
++		rest.point = NULL;
++		wl_event_source_timer_update(rest.timer, 0);
++	}
++}
++
++/* Keys are held on purpose, and so are the buttons of games */
++static bool
++rest_is_wanted(struct wlr_surface *surface)
++{
++	if (server.session_lock_manager->locked) {
++		return false;
++	}
++	if (!surface) {
++		return true;
++	}
++	struct wlr_surface *root = wlr_surface_get_root_surface(surface);
++	struct wlr_layer_surface_v1 *layer =
++		wlr_layer_surface_v1_try_from_wlr_surface(root);
++	if (layer && layer->namespace && !strcmp(layer->namespace, "wvkbd")) {
++		return false;
++	}
++	struct view *view = view_from_wlr_surface(root);
++	return !view || !view->fullscreen;
++}
++
++static int
++handle_rest(void *data)
++{
++	struct touch_point *point = rest.point;
++	struct seat *seat = rest.seat;
++	rest.point = NULL;
++	if (!point) {
++		return 0;
++	}
++	uint32_t time = time_now();
++
++	if (point->surface) {
++		struct wlr_seat_client *client = wlr_seat_client_for_wl_client(
++			seat->wlr_seat, wl_resource_get_client(point->surface->resource));
++		if (client) {
++			wlr_seat_touch_notify_cancel(seat->wlr_seat, client);
++		}
++	} else {
++		cursor_emulate_button(seat, BTN_LEFT,
++			WL_POINTER_BUTTON_STATE_RELEASED, time);
++	}
++	point->rested = true;
++	/* The pointer is there already, but no surface has been told so */
++	wlr_cursor_warp_absolute(seat->cursor, &rest.touch->base, rest.x, rest.y);
++	cursor_update_focus();
++	cursor_emulate_button(seat, BTN_RIGHT, WL_POINTER_BUTTON_STATE_PRESSED, time);
++	cursor_emulate_button(seat, BTN_RIGHT, WL_POINTER_BUTTON_STATE_RELEASED, time);
++	return 0;
++}
++
++static void
++rest_begin(struct seat *seat, struct touch_point *point,
++		struct wlr_touch_down_event *event)
++{
++	if (!rest.timer) {
++		rest.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_rest, NULL);
++	}
++	rest.seat = seat;
++	rest.point = point;
++	rest.touch = event->touch;
++	rest.x = event->x;
++	rest.y = event->y;
++	wlr_cursor_absolute_to_layout_coords(seat->cursor, &event->touch->base,
++		event->x, event->y, &rest.lx, &rest.ly);
++	wl_event_source_timer_update(rest.timer, REST_MS);
++}
++
+ static struct wlr_surface *
+ touch_get_coords(struct seat *seat, struct wlr_touch *touch, double x, double y,
+ 		double *x_offset, double *y_offset)
+@@ -91,11 +210,17 @@ handle_touch_motion(struct wl_listener *listener, void *data)
+ 	struct touch_point *touch_point;
+ 	wl_list_for_each(touch_point, &seat->touch_points, link) {
+ 		if (touch_point->touch_id == event->touch_id) {
++			double lx, ly;
++			wlr_cursor_absolute_to_layout_coords(seat->cursor,
++				&event->touch->base, event->x, event->y, &lx, &ly);
++			if (touch_point->rested) {
++				return;
++			}
++			if (rest.point == touch_point
++					&& hypot(lx - rest.lx, ly - rest.ly) > REST_SLOP) {
++				rest_stop();
++			}
+ 			if (touch_point->surface) {
+-				/* Convert coordinates: first [0, 1] => layout */
+-				double lx, ly;
+-				wlr_cursor_absolute_to_layout_coords(seat->cursor,
+-					&event->touch->base, event->x, event->y, &lx, &ly);
+ 
+ 				/* Apply offsets to get surface coords before reporting event */
+ 				double sx = lx - touch_point->x_offset;
+@@ -146,9 +271,20 @@ handle_touch_down(struct wl_listener *listener, void *data)
+ 	wl_list_insert(&seat->touch_points, &touch_point->link);
+ 	int touch_point_count = wl_list_length(&seat->touch_points);
+ 
++	last_surface = touch_point->surface
++		? wlr_surface_get_root_surface(touch_point->surface) : NULL;
++	last_touch = time_now();
++
++	rest_stop();
++	if (touch_point_count == 1 && rest_is_wanted(touch_point->surface)) {
++		rest_begin(seat, touch_point, event);
++	}
++
+ 	/* hide the cursor when starting touch input */
+ 	cursor_set_visible(seat, /* visible */ false);
+ 
++	maxos_shell_pressed(touch_point->surface);
++
+ 	if (touch_point->surface) {
+ 		seat_pointer_end_grab(seat, touch_point->surface);
+ 		/* Clear focus to not interfere with touch input */
+@@ -201,7 +337,12 @@ handle_touch_up(struct wl_listener *listener, void *data)
+ 	struct touch_point *touch_point, *tmp;
+ 	wl_list_for_each_safe(touch_point, tmp, &seat->touch_points, link) {
+ 		if (touch_point->touch_id == event->touch_id) {
+-			if (touch_point->surface) {
++			if (rest.point == touch_point) {
++				rest_stop();
++			}
++			if (touch_point->rested) {
++				/* That was a right click */
++			} else if (touch_point->surface) {
+ 				wlr_seat_touch_notify_up(seat->wlr_seat, event->time_msec,
+ 					event->touch_id);
+ 			} else {
+@@ -228,6 +369,10 @@ touch_init(struct seat *seat)
+ void
+ touch_finish(struct seat *seat)
+ {
++	if (rest.timer) {
++		wl_event_source_remove(rest.timer);
++		rest.timer = NULL;
++	}
+ 	wl_list_remove(&seat->touch_down.link);
+ 	wl_list_remove(&seat->touch_up.link);
+ 	wl_list_remove(&seat->touch_motion.link);
+diff --git a/src/interactive.c b/src/interactive.c
+index dcea0c0..ba01fd7 100644
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -5,6 +5,7 @@
+ #include "edges.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "output.h"
+ #include "regions.h"
+ #include "resize-indicator.h"
+@@ -292,10 +293,13 @@ snap_to_edge(struct view *view)
+ 	view_set_output(view, output);
+ 	if (edge == LAB_EDGE_TOP && rc.snap_top_maximize) {
+ 		/* <topMaximize> */
+-		view_maximize(view, VIEW_AXIS_BOTH);
++		if (view_can_maximize(view)) {
++			view_maximize(view, VIEW_AXIS_BOTH);
++		}
+ 	} else {
+ 		view_snap_to_edge(view, edge, /*across_outputs*/ false,
+ 			/*combine*/ false);
++		maxos_shell_view_snapped(view);
+ 	}
+ 
+ 	return true;
+diff --git a/src/layers.c b/src/layers.c
+index eaa93f2..9b2f3ab 100644
+--- a/src/layers.c
++++ b/src/layers.c
+@@ -21,8 +21,10 @@
+ #include "common/mem.h"
+ #include "config/rcxml.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "node.h"
+ #include "output.h"
++#include "splash.h"
+ 
+ #define LAB_LAYERSHELL_VERSION 4
+ 
+@@ -47,6 +49,9 @@ arrange_one_layer(const struct wlr_box *full_area, struct wlr_box *usable_area,
+ {
+ 	struct wlr_scene_node *node;
+ 	wl_list_for_each(node, &tree->children, link) {
++		if (!node->data) {
++			continue; /* the picture of a panel that is closing */
++		}
+ 		struct lab_layer_surface *surface = node_layer_surface_from_node(node);
+ 		struct wlr_scene_layer_surface_v1 *scene = surface->scene_layer_surface;
+ 		if (!scene->layer_surface->initialized) {
+@@ -158,6 +163,9 @@ try_to_focus_next_layer_or_toplevel(void)
+ 		 * iterate in reverse to process last client first.
+ 		 */
+ 		wl_list_for_each_reverse(node, &tree->children, link) {
++			if (!node->data) {
++				continue;
++			}
+ 			struct lab_layer_surface *layer = node_layer_surface_from_node(node);
+ 			struct wlr_scene_layer_surface_v1 *scene = layer->scene_layer_surface;
+ 			struct wlr_layer_surface_v1 *layer_surface = scene->layer_surface;
+@@ -264,6 +272,12 @@ handle_surface_commit(struct wl_listener *listener, void *data)
+ 	uint32_t committed = layer_surface->current.committed;
+ 	struct output *output = (struct output *)wlr_output->data;
+ 
++	if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND
++			&& (layer_surface->surface->current.committed
++				& (WLR_SURFACE_STATE_BUFFER | WLR_SURFACE_STATE_VIEWPORT))) {
++		glass_wallpaper_changed(output);
++	}
++
+ 	/* Process layer change */
+ 	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
+ 		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
+@@ -278,10 +292,12 @@ handle_surface_commit(struct wl_listener *listener, void *data)
+ 		 */
+ 		if (is_on_demand(layer_surface)) {
+ 			struct seat *seat = &server.seat;
+-			if (seat->focused_layer == layer_surface) {
++			if (seat->focused_layer == layer_surface
++					&& layer_surface->current.layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) {
+ 				/*
+ 				 * Must be change from EXCLUSIVE to ON_DEMAND,
+-				 * so we should give us focus.
++				 * so we should give us focus. The desktop below
++				 * the windows keeps it, as after a click on it.
+ 				 */
+ 				try_to_focus_next_layer_or_toplevel();
+ 			}
+@@ -358,6 +374,10 @@ handle_unmap(struct wl_listener *listener, void *data)
+ 	struct wlr_layer_surface_v1 *layer_surface =
+ 		layer->scene_layer_surface->layer_surface;
+ 
++	anim_tree_hide(layer->scene_layer_surface->tree,
++		layer_surface->current.actual_width, layer_surface->current.actual_height,
++		maxos_shell_surface_animation(layer_surface->surface));
++
+ 	/*
+ 	 * If we send a configure event in unmap handler, the layer-shell
+ 	 * client sends ack_configure back and wlroots posts a
+@@ -398,6 +418,11 @@ handle_map(struct wl_listener *listener, void *data)
+ 		output_update_usable_area(wlr_output->data);
+ 	}
+ 
++	splash_end();
++	anim_tree_show(layer->scene_layer_surface->tree,
++		layer_surface->current.actual_width, layer_surface->current.actual_height,
++		maxos_shell_surface_animation(layer_surface->surface));
++
+ 	/*
+ 	 * Since moving to the wlroots scene-graph API, there is no need to
+ 	 * call wlr_surface_send_enter() from here since that will be done
+diff --git a/src/main.c b/src/main.c
+index 081bd62..cbbc0ee 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,6 +1,10 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #define _POSIX_C_SOURCE 200809L
++#include "config.h"
+ #include <getopt.h>
++#if HAVE_RSVG
++#include <gio/gio.h>
++#endif
+ #include <pango/pangocairo.h>
+ #include <signal.h>
+ #include <unistd.h>
+@@ -235,6 +239,16 @@ main(int argc, char *argv[])
+ 
+ 	session_environment_init();
+ 
++#if HAVE_RSVG
++	/*
++	 * librsvg opens icons through GIO. That would start the services for
++	 * network drives (gvfsd) with every session, although no icon is on one.
++	 */
++	setenv("GIO_USE_VFS", "local", true);
++	g_vfs_get_default();
++	unsetenv("GIO_USE_VFS");
++#endif
++
+ #if HAVE_NLS
+ 	/* Initialize locale after setting env vars */
+ 	setlocale(LC_ALL, "");
+diff --git a/src/meson.build b/src/meson.build
+index 05163cf..df2d9a1 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -1,15 +1,22 @@
+ labwc_sources = files(
+   'action.c',
++  'anim.c',
+   'buffer.c',
+   'debug.c',
+   'desktop.c',
+   'dnd.c',
+   'edges.c',
++  'framebuffer.c',
++  'attention.c',
++  'glass.c',
+   'idle.c',
+   'interactive.c',
+   'layers.c',
+   'magnifier.c',
+   'main.c',
++  'maxos-shell.c',
++  'splash.c',
++  'shortcuts-inhibit.c',
+   'node.c',
+   'output.c',
+   'output-state.c',
+@@ -17,6 +24,7 @@ labwc_sources = files(
+   'overlay.c',
+   'placement.c',
+   'regions.c',
++  'rest.c',
+   'resistance.c',
+   'resize-outlines.c',
+   'seat.c',
+@@ -25,6 +33,7 @@ labwc_sources = files(
+   'show-desktop.c',
+   'snap-constraints.c',
+   'snap.c',
++  'swipe.c',
+   'tearing.c',
+   'theme.c',
+   'view.c',
+diff --git a/src/output.c b/src/output.c
+index 1308f56..91a1d36 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -9,6 +9,9 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "output.h"
+ #include <assert.h>
++#include <time.h>
++#include <stdlib.h>
++#include <stdio.h>
+ #include <drm_fourcc.h>
+ #include <glib.h>
+ #include <strings.h>
+@@ -35,7 +38,9 @@
+ #include "output-state.h"
+ #include "output-virtual.h"
+ #include "regions.h"
++#include "rest.h"
+ #include "session-lock.h"
++#include "splash.h"
+ #include "view.h"
+ #include "xwayland.h"
+ 
+@@ -273,12 +278,27 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	struct wlr_output_state *pending = &output->pending;
+ 
+ 	pending->tearing_page_flip = output_get_tearing_allowance(output);
++	glass_frame(output);
+ 
+-	lab_wlr_scene_output_commit(scene_output, pending);
++	/* Set MAXWM_TIMING to see how long every frame takes */
++	static int timing = -1;
++	if (timing < 0) {
++		timing = getenv("MAXWM_TIMING") != NULL;
++	}
++	struct timespec before, after;
++	clock_gettime(CLOCK_MONOTONIC, &before);
++	bool drawn = lab_wlr_scene_output_commit(scene_output, pending);
++	if (timing) {
++		clock_gettime(CLOCK_MONOTONIC, &after);
++		fprintf(stderr, "frame %ld.%03ld %.1f ms%s\n", after.tv_sec, after.tv_nsec / 1000000,
++			(after.tv_sec - before.tv_sec) * 1e3 + (after.tv_nsec - before.tv_nsec) / 1e6,
++			drawn ? "" : " (failed)");
++	}
+ 
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+ 	wlr_scene_output_send_frame_done(output->scene_output, &now);
++	rest_frame();
+ }
+ 
+ static void
+@@ -311,6 +331,8 @@ handle_output_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&output->destroy.link);
+ 	wl_list_remove(&output->request_state.link);
+ 	seat_output_layout_changed(seat);
++	splash_output_destroyed(output);
++	glass_output_destroyed(output);
+ 
+ 	for (size_t i = 0; i < ARRAY_SIZE(output->layer_tree); i++) {
+ 		wlr_scene_node_destroy(&output->layer_tree[i]->node);
+@@ -550,6 +572,7 @@ configure_new_output(struct output *output)
+ 	server.pending_output_layout_change++;
+ 	add_output_to_layout(output);
+ 	server.pending_output_layout_change--;
++	splash_show(output);
+ 
+ 	/*
+ 	 * Force the initial modeset commit to actually happen.
+@@ -1076,6 +1099,10 @@ do_output_layout_change(void)
+ 		output_update_for_layout_change();
+ 		seat_output_layout_changed(&server.seat);
+ 	}
++	struct output *resized;
++	wl_list_for_each(resized, &server.outputs, link) {
++		glass_output_changed(resized);
++	}
+ }
+ 
+ static void
+diff --git a/src/overlay.c b/src/overlay.c
+index a89d7d5..0ef28ea 100644
+--- a/src/overlay.c
++++ b/src/overlay.c
+@@ -6,6 +6,7 @@
+ #include <wlr/types/wlr_scene.h>
+ #include "common/lab-scene-rect.h"
+ #include "config/rcxml.h"
++#include "glass.h"
+ #include "labwc.h"
+ #include "output.h"
+ #include "regions.h"
+@@ -77,7 +78,7 @@ static struct wlr_box
+ get_edge_snap_box(enum lab_edge edge, struct output *output)
+ {
+ 	if (edge == LAB_EDGE_TOP && rc.snap_top_maximize) {
+-		return output_usable_area_in_layout_coords(output);
++		return glass_maximized_area(output);
+ 	} else {
+ 		return view_get_edge_snap_box(NULL, output, edge);
+ 	}
+diff --git a/src/regions.c b/src/regions.c
+index 9f19572..a0bdea2 100644
+--- a/src/regions.c
++++ b/src/regions.c
+@@ -5,6 +5,7 @@
+ #include <assert.h>
+ #include <float.h>
+ #include <math.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/util/box.h>
+@@ -40,6 +41,19 @@ regions_from_name(const char *region_name, struct output *output)
+ 			return region;
+ 		}
+ 	}
++
++	struct wlr_box box;
++	if (sscanf(region_name, REGION_FINE_PREFIX "%d,%d,%d,%d",
++			&box.x, &box.y, &box.width, &box.height) == 4) {
++		region = znew(*region);
++		region->output = output;
++		region->name = xstrdup(region_name);
++		region->percentage = box;
++		region->scale = REGION_FINE;
++		wl_list_append(&output->regions, &region->link);
++		regions_update_geometry(output);
++		return region;
++	}
+ 	return NULL;
+ }
+ 
+@@ -61,7 +75,8 @@ regions_from_cursor(void)
+ 	struct region *closest_region = NULL;
+ 	struct region *region;
+ 	wl_list_for_each(region, &output->regions, link) {
+-		if (wlr_box_contains_point(&region->geo, lx, ly)) {
++		if (region->scale != REGION_FINE
++				&& wlr_box_contains_point(&region->geo, lx, ly)) {
+ 			/* No need for sqrt((x1 - x2)^2 + (y1 - y2)^2) as we just compare */
+ 			dist = pow(region->center.x - lx, 2) + pow(region->center.y - ly, 2);
+ 			if (dist < dist_min) {
+@@ -92,6 +107,7 @@ regions_reconfigure_output(struct output *output)
+ 		region_new->output = output;
+ 		region_new->name = xstrdup(region->name);
+ 		region_new->percentage = region->percentage;
++		region_new->scale = 100;
+ 		wl_list_append(&output->regions, &region_new->link);
+ 	}
+ 
+@@ -131,10 +147,10 @@ regions_update_geometry(struct output *output)
+ 		 * so that there is no gap between regions due to rounding
+ 		 * variations
+ 		 */
+-		int left = usable.width * perc->x / 100;
+-		int right = usable.width * (perc->x + perc->width) / 100;
+-		int top = usable.height * perc->y / 100;
+-		int bottom = usable.height * (perc->y + perc->height) / 100;
++		int left = usable.width * perc->x / region->scale;
++		int right = usable.width * (perc->x + perc->width) / region->scale;
++		int top = usable.height * perc->y / region->scale;
++		int bottom = usable.height * (perc->y + perc->height) / region->scale;
+ 		geo->x = usable.x + left;
+ 		geo->y = usable.y + top;
+ 		geo->width = right - left;
+diff --git a/src/server.c b/src/server.c
+index e1a91ec..3bc31a3 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -51,6 +51,10 @@
+ 	#include <wlr/types/wlr_drm_lease_v1.h>
+ #endif
+ 
++#if MAXWM_GLASS
++	#include <scenefx/render/fx_renderer/fx_renderer.h>
++#endif
++
+ #include "action.h"
+ #include "common/macros.h"
+ #include "common/mem.h"
+@@ -58,6 +62,8 @@
+ #include "common/scene-helpers.h"
+ #include "config/rcxml.h"
+ #include "config/session.h"
++#include "maxos-shell.h"
++#include "shortcuts-inhibit.h"
+ #include "decorations.h"
+ #include "desktop-entry.h"
+ #include "idle.h"
+@@ -71,6 +77,7 @@
+ #include "regions.h"
+ #include "resize-indicator.h"
+ #include "scaled-buffer/scaled-buffer.h"
++#include "framebuffer.h"
+ #include "session-lock.h"
+ #include "ssd.h"
+ #include "theme.h"
+@@ -85,6 +92,16 @@
+ #define LAB_WLR_LINUX_DMABUF_VERSION 4
+ #define LAB_WLR_PRESENTATION_TIME_VERSION 2
+ 
++static struct wlr_renderer *
++create_renderer(void)
++{
++#if MAXWM_GLASS
++	return fx_renderer_create(server.backend);
++#else
++	return wlr_renderer_autocreate(server.backend);
++#endif
++}
++
+ static void
+ reload_config_and_theme(void)
+ {
+@@ -96,6 +113,7 @@ reload_config_and_theme(void)
+ 	 * raiseOnFocusDelay option was disabled or changed.
+ 	 */
+ 	desktop_cancel_pending_auto_raise();
++	anim_finish_all();
+ 
+ 	scaled_buffer_invalidate_sharing();
+ 	rcxml_finish();
+@@ -103,6 +121,7 @@ reload_config_and_theme(void)
+ 	rcxml_read(rc.config_file);
+ 	theme_finish(rc.theme);
+ 	theme_init(rc.theme, rc.theme_name);
++	glass_reconfigure();
+ 
+ #if HAVE_LIBSFDO
+ 	desktop_entry_finish();
+@@ -405,7 +424,7 @@ handle_renderer_lost(struct wl_listener *listener, void *data)
+ {
+ 	wlr_log(WLR_INFO, "Re-creating renderer after GPU reset");
+ 
+-	struct wlr_renderer *renderer = wlr_renderer_autocreate(server.backend);
++	struct wlr_renderer *renderer = create_renderer();
+ 	if (!renderer) {
+ 		wlr_log(WLR_ERROR, "Unable to create renderer");
+ 		return;
+@@ -519,6 +538,7 @@ server_init(void)
+ 	 * backend based on the current environment, such as opening an x11
+ 	 * window if an x11 server is running.
+ 	 */
++	framebuffer_prepare();
+ 	server.backend = wlr_backend_autocreate(
+ 		server.wl_event_loop, &server.session);
+ 	if (!server.backend) {
+@@ -552,6 +572,7 @@ server_init(void)
+ 	 * drawn on the virtual output, but not drawn on the real output.
+ 	 */
+ 	wlr_output_destroy(wlr_headless_add_output(server.headless.backend, 0, 0));
++	framebuffer_init();
+ 
+ 	/*
+ 	 * Autocreates a renderer, either Pixman, GLES2 or Vulkan for us. The
+@@ -559,7 +580,7 @@ server_init(void)
+ 	 * The renderer is responsible for defining the various pixel formats it
+ 	 * supports for shared memory, this configures that for clients.
+ 	 */
+-	server.renderer = wlr_renderer_autocreate(server.backend);
++	server.renderer = create_renderer();
+ 	if (!server.renderer) {
+ 		wlr_log(WLR_ERROR, "unable to create renderer");
+ 		exit(EXIT_FAILURE);
+@@ -694,6 +715,7 @@ server_init(void)
+ 	workspaces_init();
+ 
+ 	output_init();
++	glass_init();
+ 
+ 	/*
+ 	 * Create some hands-off wlroots interfaces. The compositor is
+@@ -827,6 +849,8 @@ server_init(void)
+ 	server.tablet_manager = wlr_tablet_v2_create(server.wl_display);
+ 
+ 	layers_init();
++	maxos_shell_init();
++	shortcuts_inhibit_init();
+ 
+ 	/* These get cleaned up automatically on display destroy */
+ 	struct wlr_xdg_foreign_registry *registry =
+diff --git a/src/ssd/meson.build b/src/ssd/meson.build
+index a316409..cae973d 100644
+--- a/src/ssd/meson.build
++++ b/src/ssd/meson.build
+@@ -3,7 +3,14 @@ labwc_sources += files(
+   'ssd.c',
+   'ssd-button.c',
+   'ssd-titlebar.c',
+-  'ssd-border.c',
+   'ssd-extents.c',
+-  'ssd-shadow.c',
+ )
++
++if get_option('glass')
++  labwc_sources += files('ssd-glass.c')
++else
++  labwc_sources += files(
++    'ssd-border.c',
++    'ssd-shadow.c',
++  )
++endif
+diff --git a/src/ssd/ssd-button.c b/src/ssd/ssd-button.c
+index 7342dfa..4d6a88e 100644
+--- a/src/ssd/ssd-button.c
++++ b/src/ssd/ssd-button.c
+@@ -36,26 +36,17 @@ attach_ssd_button(struct wl_list *button_parts, enum lab_node_type type,
+ 		rc.theme->window_button_height, invisible);
+ 
+ 	/* Icons */
+-	int button_width = rc.theme->window_button_width;
+ 	int button_height = rc.theme->window_button_height;
+-	/*
+-	 * Ensure a small amount of horizontal padding within the button
+-	 * area (2px on each side with the default 26px button width).
+-	 * A new theme setting could be added to configure this. Using
+-	 * an existing setting (padding.width or window.button.spacing)
+-	 * was considered, but these settings have distinct purposes
+-	 * already and are zero by default.
+-	 */
+-	int icon_padding = button_width / 10;
++	int icon_size = SSD_ICON_SIZE(button_height);
+ 
+ 	if (type == LAB_NODE_BUTTON_WINDOW_ICON) {
+ 		struct scaled_icon_buffer *icon_buffer =
+-			scaled_icon_buffer_create(root, button_width
+-				- 2 * icon_padding, button_height);
++			scaled_icon_buffer_create(root, icon_size, icon_size);
+ 		assert(icon_buffer);
+ 		struct wlr_scene_node *icon_node = &icon_buffer->scene_buffer->node;
+ 		scaled_icon_buffer_set_view(icon_buffer, view);
+-		wlr_scene_node_set_position(icon_node, icon_padding, 0);
++		wlr_scene_node_set_position(icon_node, SSD_ICON_X,
++			(button_height - icon_size) / 2);
+ 		button->window_icon = icon_buffer;
+ 	} else {
+ 		for (uint8_t state_set = LAB_BS_DEFAULT;
+diff --git a/src/ssd/ssd-titlebar.c b/src/ssd/ssd-titlebar.c
+index d1a0881..c4773b9 100644
+--- a/src/ssd/ssd-titlebar.c
++++ b/src/ssd/ssd-titlebar.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #define _POSIX_C_SOURCE 200809L
++#include "config.h"
+ #include <assert.h>
+ #include <string.h>
+ #include <wlr/render/pixman.h>
+@@ -10,6 +11,7 @@
+ #include "common/scene-helpers.h"
+ #include "config/rcxml.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "node.h"
+ #include "scaled-buffer/scaled-font-buffer.h"
+ #include "scaled-buffer/scaled-icon-buffer.h"
+@@ -20,6 +22,9 @@
+ #include "view.h"
+ 
+ static void set_squared_corners(struct ssd *ssd, bool enable);
++#if MAXWM_GLASS
++static void round_bar(struct ssd *ssd, bool square);
++#endif
+ static void set_alt_button_icon(struct ssd *ssd, enum lab_node_type type, bool enable);
+ static void update_visible_buttons(struct ssd *ssd);
+ 
+@@ -73,9 +78,14 @@ ssd_titlebar_create(struct ssd *ssd)
+ 			width - corner_width, -rc.theme->border_width);
+ 
+ 		/* Title */
++#if MAXWM_GLASS
++		/* The bar is translucent: don't draw its color twice */
++		subtree->title = scaled_font_buffer_create(subtree->tree);
++#else
+ 		subtree->title = scaled_font_buffer_create_for_titlebar(
+ 			subtree->tree, theme->titlebar_height,
+ 			theme->window[active].titlebar_pattern);
++#endif
+ 		assert(subtree->title);
+ 		node_descriptor_create(&subtree->title->scene_buffer->node,
+ 			LAB_NODE_TITLE, view, /*data*/ NULL);
+@@ -154,6 +164,25 @@ update_button_state(struct ssd_button *button, enum lab_button_state state,
+ 	}
+ }
+ 
++#if MAXWM_GLASS
++/* One bar over the whole width, with rounded corners unless SQUARE */
++static void
++round_bar(struct ssd *ssd, bool square)
++{
++	int radius = square ? 0 : MAX(rc.corner_radius - rc.theme->border_width, 0);
++	enum ssd_active_state active;
++	FOR_EACH_ACTIVE_STATE(active) {
++		struct ssd_titlebar_subtree *subtree = &ssd->titlebar.subtrees[active];
++		wlr_scene_node_set_position(&subtree->bar->node, 0, 0);
++		wlr_scene_buffer_set_dest_size(subtree->bar,
++			MAX(ssd->view->current.width, 0), rc.theme->titlebar_height);
++		wlr_scene_buffer_set_corner_radii(subtree->bar, corner_radii_top(radius));
++		wlr_scene_node_set_enabled(&subtree->corner_left->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_right->node, false);
++	}
++}
++#endif
++
+ static void
+ set_squared_corners(struct ssd *ssd, bool enable)
+ {
+@@ -187,6 +216,9 @@ set_squared_corners(struct ssd *ssd, bool enable)
+ 			break;
+ 		}
+ 	}
++#if MAXWM_GLASS
++	round_bar(ssd, enable && glass_view_radius(view) == 0);
++#endif
+ }
+ 
+ static void
+@@ -212,6 +244,23 @@ set_alt_button_icon(struct ssd *ssd, enum lab_node_type type, bool enable)
+ 	}
+ }
+ 
++/*
++ * MaxOS: a window with a fixed size can't be maximized, and a dialog goes with
++ * its window. Windows doesn't show those buttons either.
++ */
++static bool
++button_is_useful(struct view *view, enum lab_node_type type)
++{
++	switch (type) {
++	case LAB_NODE_BUTTON_MAXIMIZE:
++		return view->maximized == VIEW_AXIS_BOTH || view_can_maximize(view);
++	case LAB_NODE_BUTTON_ICONIFY:
++		return !view->no_minimize && (!view->impl->get_parent || !view->impl->get_parent(view));
++	default:
++		return true;
++	}
++}
++
+ /*
+  * Usually this function just enables all the nodes for buttons, but some
+  * buttons can be hidden for small windows (e.g. xterm -geometry 1x1).
+@@ -259,9 +308,17 @@ update_visible_buttons(struct ssd *ssd)
+ 		}
+ 
+ 		button_count = 0;
++		int x = view->current.width - theme->window_titlebar_padding_width
++			+ button_spacing;
++		int y = (theme->titlebar_height - theme->window_button_height) / 2;
+ 		wl_list_for_each(button, &subtree->buttons_right, link) {
+-			wlr_scene_node_set_enabled(button->node,
+-				button_count < button_count_right);
++			bool show = button_count < button_count_right
++				&& button_is_useful(view, button->type);
++			wlr_scene_node_set_enabled(button->node, show);
++			if (show) {
++				x -= button_width + button_spacing;
++				wlr_scene_node_set_position(button->node, x, y);
++			}
+ 			button_count++;
+ 		}
+ 	}
+@@ -326,13 +383,10 @@ ssd_titlebar_update(struct ssd *ssd)
+ 		x = width - corner_width;
+ 		wlr_scene_node_set_position(&subtree->corner_right->node,
+ 			x, -rc.theme->border_width);
+-
+-		x = width - theme->window_titlebar_padding_width + theme->window_button_spacing;
+-		wl_list_for_each(button, &subtree->buttons_right, link) {
+-			x -= theme->window_button_width + theme->window_button_spacing;
+-			wlr_scene_node_set_position(button->node, x, y);
+-		}
+ 	}
++#if MAXWM_GLASS
++	round_bar(ssd, (maximized || squared) && glass_view_radius(view) == 0);
++#endif
+ 
+ 	ssd_update_title(ssd);
+ }
+@@ -422,7 +476,9 @@ get_title_offsets(struct ssd *ssd, int *offset_left, int *offset_right)
+ 	struct ssd_button *button;
+ 	wl_list_for_each(button, &subtree->buttons_left, link) {
+ 		if (button->node->enabled) {
+-			*offset_left += button_width + button_spacing;
++			*offset_left += button->type == LAB_NODE_BUTTON_WINDOW_ICON
++				? SSD_ICON_X + SSD_ICON_SIZE(rc.theme->window_button_height) + 8
++				: button_width + button_spacing;
+ 		}
+ 	}
+ 	wl_list_for_each(button, &subtree->buttons_right, link) {
+@@ -507,6 +563,7 @@ ssd_update_hovered_button(struct wlr_scene_node *node)
+ 	if (button) {
+ 		update_button_state(button, LAB_BS_HOVERED, true);
+ 	}
++	maxos_shell_button_hovered(button);
+ }
+ 
+ bool
+diff --git a/src/ssd/ssd.c b/src/ssd/ssd.c
+index e2ab637..39eccfd 100644
+--- a/src/ssd/ssd.c
++++ b/src/ssd/ssd.c
+@@ -6,6 +6,7 @@
+  * Copyright (C) Johan Malm 2020-2021
+  */
+ 
++#include "config.h"
+ #include "ssd.h"
+ #include <assert.h>
+ #include <strings.h>
+@@ -348,6 +349,7 @@ ssd_enable_keybind_inhibit_indicator(struct ssd *ssd, bool enable)
+ 
+ 	float *color = enable
+ 		? rc.theme->window_toggled_keybinds_color
++		: MAXWM_GLASS ? rc.glass.outline[SSD_ACTIVE]
+ 		: rc.theme->window[SSD_ACTIVE].border_color;
+ 	wlr_scene_rect_set_color(ssd->border.subtrees[SSD_ACTIVE].top, color);
+ }
+diff --git a/src/view-impl-common.c b/src/view-impl-common.c
+index 092ca55..4111cca 100644
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -1,14 +1,17 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /* view-impl-common.c: common code for shell view->impl functions */
++#include "splash.h"
+ #include "view-impl-common.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "view.h"
+ #include "window-rules.h"
+ 
+ void
+ view_impl_map(struct view *view)
+ {
++	splash_end();
+ 	view_update_visibility(view);
+ 
+ 	/* Leave minimized, if minimized before map */
+@@ -29,6 +32,7 @@ view_impl_map(struct view *view)
+ 			&& window_rules_get_property(view, "skipTaskbar")
+ 				!= LAB_PROP_TRUE) {
+ 		view->foreign_toplevel = foreign_toplevel_create(view);
++		maxos_shell_view_workspace(view);
+ 
+ 		struct view *parent = view->impl->get_parent(view);
+ 		if (parent && parent->foreign_toplevel) {
+@@ -37,6 +41,8 @@ view_impl_map(struct view *view)
+ 		}
+ 	}
+ 
++	anim_view_open(view);
++
+ 	wlr_log(WLR_DEBUG, "[map] identifier=%s, title=%s",
+ 		view->app_id, view->title);
+ }
+@@ -44,6 +50,8 @@ view_impl_map(struct view *view)
+ void
+ view_impl_unmap(struct view *view)
+ {
++	anim_view_close(view);
++	desktop_forget_offer(view);
+ 	view_update_visibility(view);
+ 
+ 	/*
+diff --git a/src/view.c b/src/view.c
+index 21005f2..2d29f3d 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -19,7 +19,9 @@
+ #include "cycle.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "input/keyboard.h"
++#include "glass.h"
+ #include "labwc.h"
++#include "maxos-shell.h"
+ #include "menu/menu.h"
+ #include "output.h"
+ #include "placement.h"
+@@ -563,6 +565,7 @@ view_moved(struct view *view)
+ 	}
+ 	view_update_outputs(view);
+ 	ssd_update_geometry(view->ssd);
++	anim_view_geometry(view);
+ 	cursor_update_focus();
+ 	if (rc.resize_indicator && server.grabbed_view == view) {
+ 		resize_indicator_update(view);
+@@ -674,6 +677,22 @@ view_get_size_hints(struct view *view)
+ 	return (struct view_size_hints){0};
+ }
+ 
++bool
++view_is_fixed_size(struct view *view)
++{
++	struct view_size_hints hints = view_get_size_hints(view);
++	return hints.max_width > 0 && hints.max_height > 0
++		&& hints.min_width == hints.max_width
++		&& hints.min_height == hints.max_height;
++}
++
++/* Whether a person may maximize the window; the program itself always may */
++bool
++view_can_maximize(struct view *view)
++{
++	return !view->no_maximize && !view_is_fixed_size(view);
++}
++
+ static void
+ substitute_nonzero(int *a, int *b)
+ {
+@@ -738,9 +757,15 @@ _minimize(struct view *view, bool minimized, bool *need_refocus)
+ 		view->impl->minimize(view, minimized);
+ 	}
+ 
++	if (minimized) {
++		anim_view_minimize(view, true);
++	}
+ 	view->minimized = minimized;
+ 	wl_signal_emit_mutable(&view->events.minimized, NULL);
+ 	view_update_visibility(view);
++	if (!minimized) {
++		anim_view_minimize(view, false);
++	}
+ 
+ 	/*
+ 	 * Need to focus a different view when:
+@@ -1264,7 +1289,9 @@ view_apply_maximized_geometry(struct view *view)
+ 	struct output *output = view->output;
+ 	assert(output_is_usable(output));
+ 
+-	struct wlr_box box = output_usable_area_in_layout_coords(output);
++	struct wlr_box box = view->maximized == VIEW_AXIS_BOTH
++		? glass_maximized_area(output)
++		: output_usable_area_in_layout_coords(output);
+ 
+ 	/*
+ 	 * If one axis (horizontal or vertical) is unmaximized, it
+@@ -1422,6 +1449,7 @@ view_maximize(struct view *view, enum view_axis axis)
+ 		return;
+ 	}
+ 
++	anim_view_prepare_geometry(view);
+ 	bool store_natural_geometry = !in_interactive_move(view);
+ 	view_set_shade(view, false);
+ 
+@@ -1464,6 +1492,9 @@ void
+ view_toggle_maximize(struct view *view, enum view_axis axis)
+ {
+ 	assert(view);
++	if (view->maximized == VIEW_AXIS_NONE && !view_can_maximize(view)) {
++		return;
++	}
+ 	switch (axis) {
+ 	case VIEW_AXIS_HORIZONTAL:
+ 	case VIEW_AXIS_VERTICAL:
+@@ -1592,6 +1623,7 @@ view_move_to_workspace(struct view *view, struct workspace *workspace)
+ 		view->workspace = workspace;
+ 		wlr_scene_node_reparent(&view->scene_tree->node,
+ 			workspace->view_trees[view->layer]);
++		maxos_shell_view_workspace(view);
+ 	}
+ }
+ 
+@@ -2025,7 +2057,7 @@ view_snap_to_edge(struct view *view, enum lab_edge edge,
+ {
+ 	assert(view);
+ 
+-	if (view->fullscreen) {
++	if (view->fullscreen || view_is_fixed_size(view)) {
+ 		return;
+ 	}
+ 
+@@ -2035,6 +2067,7 @@ view_snap_to_edge(struct view *view, enum lab_edge edge,
+ 		return;
+ 	}
+ 
++	anim_view_prepare_geometry(view);
+ 	bool store_natural_geometry = !in_interactive_move(view);
+ 	view_set_shade(view, false);
+ 
+@@ -2100,7 +2133,7 @@ view_snap_to_region(struct view *view, struct region *region)
+ 	assert(view);
+ 	assert(region);
+ 
+-	if (view->fullscreen) {
++	if (view->fullscreen || view_is_fixed_size(view)) {
+ 		return;
+ 	}
+ 
+@@ -2110,6 +2143,7 @@ view_snap_to_region(struct view *view, struct region *region)
+ 		return;
+ 	}
+ 
++	anim_view_prepare_geometry(view);
+ 	bool store_natural_geometry = !in_interactive_move(view);
+ 	view_set_shade(view, false);
+ 
+@@ -2462,6 +2496,9 @@ view_set_icon(struct view *view, const char *icon_name, struct wl_array *buffers
+ 	}
+ 
+ 	wl_signal_emit_mutable(&view->events.set_icon, NULL);
++	if (view->foreign_toplevel) {
++		maxos_shell_view_icon(view);
++	}
+ }
+ 
+ void
+@@ -2494,6 +2531,9 @@ view_destroy(struct view *view)
+ 	assert(view);
+ 
+ 	wl_signal_emit_mutable(&view->events.destroy, NULL);
++	anim_view_destroyed(view);
++	maxos_shell_view_destroyed(view);
++	desktop_forget_offer(view);
+ 	snap_constraints_invalidate(view);
+ 
+ 	if (view->mappable.connected) {
+diff --git a/src/workspaces.c b/src/workspaces.c
+index f58709f..e9d5e84 100644
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -18,6 +18,7 @@
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
+ #include "config/rcxml.h"
++#include "glass.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
+ #include "output.h"
+@@ -440,6 +441,8 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
+ 	}
+ 
+ 	/* Disable the old workspace */
++	struct workspace *previous = server.workspaces.current;
++	anim_finish_all();
+ 	wlr_scene_node_set_enabled(
+ 		&server.workspaces.current->tree->node, false);
+ 
+@@ -498,6 +501,7 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
+ 	wlr_ext_workspace_handle_v1_set_active(target->ext_workspace, true);
+ 
+ 	show_desktop_reset();
++	anim_workspace(previous, target);
+ }
+ 
+ void
+diff --git a/src/xdg.c b/src/xdg.c
+index 3c62b52..bc85b2a 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -5,6 +5,7 @@
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_xdg_activation_v1.h>
++#include "attention.h"
+ #include <wlr/types/wlr_xdg_dialog_v1.h>
+ #include <wlr/types/wlr_xdg_shell.h>
+ #include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
+@@ -76,6 +77,8 @@ xdg_toplevel_view_get_size_hints(struct view *view)
+ 	return (struct view_size_hints){
+ 		.min_width = state->min_width,
+ 		.min_height = state->min_height,
++		.max_width = state->max_width,
++		.max_height = state->max_height,
+ 	};
+ }
+ 
+@@ -933,6 +936,7 @@ static const struct view_impl xdg_toplevel_view_impl = {
+ struct token_data {
+ 	bool had_valid_surface;
+ 	bool had_valid_seat;
++	bool wants_front;
+ 	struct wl_listener destroy;
+ };
+ 
+@@ -951,6 +955,7 @@ handle_xdg_activation_new_token(struct wl_listener *listener, void *data)
+ 	struct token_data *token_data = znew(*token_data);
+ 	token_data->had_valid_surface = !!token->surface;
+ 	token_data->had_valid_seat = !!token->seat;
++	token_data->wants_front = token->input_given;
+ 	token->data = token_data;
+ 
+ 	token_data->destroy.notify = handle_xdg_activation_token_destroy;
+@@ -977,8 +982,15 @@ handle_xdg_activation_request(struct wl_listener *listener, void *data)
+ 	}
+ 
+ 	if (!token_data->had_valid_seat) {
+-		wlr_log(WLR_INFO, "Denying focus request, seat wasn't supplied");
+-		return;
++		if (!token_data->wants_front) {
++			/* It only wants to be noticed */
++			attention_wanted(view, true);
++			return;
++		}
++		if (!attention_front(view)) {
++			wlr_log(WLR_INFO, "Denying focus request, it doesn't follow from any input");
++			return;
++		}
+ 	}
+ 
+ 	/*
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 5dd1a47..a5879fc 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -2,6 +2,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "xwayland.h"
+ #include <assert.h>
++#include <unistd.h>
+ #include <stdlib.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_output_layout.h>
+@@ -9,8 +10,10 @@
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/types/wlr_xcursor_manager.h>
+ #include <wlr/xwayland.h>
++#include "attention.h"
+ #include "buffer.h"
+ #include "common/array.h"
++#include "common/spawn.h"
+ #include "common/macros.h"
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
+@@ -20,6 +23,7 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
++#include "ssd.h"
+ #include "view.h"
+ #include "view-impl-common.h"
+ #include "window-rules.h"
+@@ -97,6 +101,10 @@ xwayland_view_get_size_hints(struct view *view)
+ 	return (struct view_size_hints){
+ 		.min_width = hints->min_width,
+ 		.min_height = hints->min_height,
++		.max_width = (hints->flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE)
++			? hints->max_width : 0,
++		.max_height = (hints->flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE)
++			? hints->max_height : 0,
+ 		.width_inc = hints->width_inc,
+ 		.height_inc = hints->height_inc,
+ 		.base_width = hints->base_width,
+@@ -216,6 +224,20 @@ want_deco(struct wlr_xwayland_surface *xwayland_surface)
+ 		WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
+ }
+ 
++static void
++set_buttons(struct view *view, struct wlr_xwayland_surface *xsurface)
++{
++	bool no_minimize = xsurface->missing_buttons & 0x20;
++	bool no_maximize = xsurface->missing_buttons & 0x40;
++	if (view->no_minimize != no_minimize || view->no_maximize != no_maximize) {
++		view->no_minimize = no_minimize;
++		view->no_maximize = no_maximize;
++		if (view->ssd) {
++			ssd_update_geometry(view->ssd);
++		}
++	}
++}
++
+ /*
+  * FIXME: this almost duplicates view_discover_output(), which however
+  * (1) is private to view.c and (2) uses current (not pending) geometry
+@@ -264,6 +286,28 @@ ensure_initial_geometry_and_output(struct view *view)
+ 	bool has_position = xsurface->size_hints && (xsurface->size_hints->flags
+ 		& (XCB_ICCCM_SIZE_HINT_US_POSITION | XCB_ICCCM_SIZE_HINT_P_POSITION));
+ 
++	/*
++	 * MaxOS: Windows programs that leave the place to the system come with
++	 * the corner of the screen: the size of a Windows frame (4 x 35, more
++	 * on a high-resolution screen) away from it. A window that somebody
++	 * moved to the corner is closer to the left edge.
++	 */
++	if (has_position && !(xsurface->size_hints->flags
++			& XCB_ICCCM_SIZE_HINT_US_POSITION) && want_deco(xsurface)) {
++		struct wlr_box all = {0};
++		struct wlr_output *at = wlr_output_layout_output_at(
++			server.output_layout, view->pending.x, view->pending.y);
++		if (at) {
++			wlr_output_layout_get_box(server.output_layout, at, &all);
++		}
++		int dx = view->pending.x - all.x, dy = view->pending.y - all.y;
++		if (at && ((dx == 0 && dy == 0) || (dx >= 3 && dx <= 10 && dy >= 22 && dy <= 80))
++				&& (view->pending.width < all.width * 9 / 10
++				|| view->pending.height < all.height * 8 / 10)) {
++			has_position = false;
++		}
++	}
++
+ 	if (has_position) {
+ 		set_output_from_pending_geometry(view);
+ 	} else {
+@@ -374,6 +418,7 @@ handle_associate(struct wl_listener *listener, void *data)
+ 	 */
+ 	view_set_fullscreen(view, xsurface->fullscreen);
+ 	if (!view->been_mapped) {
++		set_buttons(view, xsurface);
+ 		if (want_deco(xsurface)) {
+ 			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
+ 		} else {
+@@ -427,6 +472,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&xwayland_view->dissociate.link);
+ 	wl_list_remove(&xwayland_view->request_above.link);
+ 	wl_list_remove(&xwayland_view->request_activate.link);
++	wl_list_remove(&xwayland_view->request_demands_attention.link);
+ 	wl_list_remove(&xwayland_view->request_close.link);
+ 	wl_list_remove(&xwayland_view->request_configure.link);
+ 	wl_list_remove(&xwayland_view->set_class.link);
+@@ -482,8 +528,12 @@ handle_request_configure(struct wl_listener *listener, void *data)
+ 	if (view_is_floating(view) && !ignore_configure_requests) {
+ 		/* Honor client configure requests for floating views */
+ 		struct wlr_box box = {.x = event->x, .y = event->y,
+-			.width = event->width, .height = event->height};
+-		view_adjust_size(view, &box.width, &box.height);
++			.width = MAX(event->width, 1), .height = MAX(event->height, 1)};
++		/*
++		 * MaxOS: a program may make its own windows as small as it
++		 * likes. Programs written in Delphi have a window of 0x0
++		 * that nobody should see.
++		 */
+ 		xwayland_view_configure(view, box);
+ 	} else {
+ 		/*
+@@ -536,6 +586,22 @@ handle_request_close(struct wl_listener *listener, void *data)
+ 	view_close(&xwayland_view->base);
+ }
+ 
++static void
++handle_request_demands_attention(struct wl_listener *listener, void *data)
++{
++	struct xwayland_view *xwayland_view =
++		wl_container_of(listener, xwayland_view, request_demands_attention);
++	struct view *view = &xwayland_view->base;
++	struct wlr_xwayland_surface *xsurface = xwayland_view->xwayland_surface;
++
++	if (xsurface->demands_attention && view == server.active_view) {
++		/* Otherwise the next time wouldn't be noticed */
++		wlr_xwayland_surface_set_demands_attention(xsurface, false);
++	} else {
++		attention_wanted(view, xsurface->demands_attention);
++	}
++}
++
+ static void
+ handle_request_minimize(struct wl_listener *listener, void *data)
+ {
+@@ -612,6 +678,7 @@ handle_set_decorations(struct wl_listener *listener, void *data)
+ 		wl_container_of(listener, xwayland_view, set_decorations);
+ 	struct view *view = &xwayland_view->base;
+ 
++	set_buttons(view, xwayland_view->xwayland_surface);
+ 	if (want_deco(xwayland_view->xwayland_surface)) {
+ 		view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
+ 	} else {
+@@ -925,6 +992,9 @@ xwayland_view_set_activated(struct view *view, bool activated)
+ 	struct wlr_xwayland_surface *xwayland_surface =
+ 		xwayland_surface_from_view(view);
+ 
++	if (activated && xwayland_surface->demands_attention) {
++		wlr_xwayland_surface_set_demands_attention(xwayland_surface, false);
++	}
+ 	if (activated && xwayland_surface->minimized) {
+ 		wlr_xwayland_surface_set_minimized(xwayland_surface, false);
+ 	}
+@@ -1028,6 +1098,7 @@ xwayland_view_create(struct wlr_xwayland_surface *xsurface, bool mapped)
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, dissociate);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, request_above);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, request_activate);
++	CONNECT_SIGNAL(xsurface, xwayland_view, request_demands_attention);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, request_close);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, request_configure);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_class);
+@@ -1080,6 +1151,11 @@ handle_server_ready(struct wl_listener *listener, void *data)
+ {
+ 	/* Fire an Xwayland startup script if one (or many) can be found */
+ 	session_run_script("xinitrc");
++
++	/* Tray icons of X11 and Windows programs go to the taskbar through this helper */
++	if (access("/usr/lib/maxos/maxos-tray", X_OK) == 0) {
++		spawn_async_no_shell("/usr/lib/maxos/maxos-tray");
++	}
+ }
+ 
+ static void

@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Puts the boot loader where the firmware of this computer looks for it. The
+# installer runs it once, and dpkg runs it when GRUB or shim get an update.
+set -e
+[ -z "${MAXOS_COPY:-}" ] || exit 0 # maxos-update runs it when the update has proven itself
+conf=/etc/maxos/boot.conf
+[ -r "$conf" ] || exit 0
+BIOS='' EFI=no FALLBACK=no
+. "$conf"
+
+put() { # FROM TO: never leaves half a file behind
+	cp "$1" "$2.new"
+	sync -f "$2.new"
+	mv -f "$2.new" "$2"
+}
+
+if [ "$EFI" = yes ]; then
+	ls /boot/efi >/dev/null # mounts it
+	partition=$(findmnt -no SOURCE -t vfat /boot/efi | tail -n 1)
+	[ -n "$partition" ] || { echo "The EFI partition is not there." >&2; exit 1; }
+	# Debian's shim and GRUB, unchanged: their signatures let Secure Boot stay on
+	for to in EFI/MaxOS/shimx64.efi EFI/BOOT/BOOTX64.EFI; do
+		folder=/boot/efi/${to%/*}
+		if [ "$folder" = /boot/efi/EFI/BOOT ] && [ "$FALLBACK" != yes ]; then continue; fi
+		mkdir -p "$folder"
+		put /usr/lib/shim/shimx64.efi.signed "/boot/efi/$to"
+		put /usr/lib/shim/mmx64.efi.signed "$folder/mmx64.efi"
+		put /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed "$folder/grubx64.efi"
+	done
+	# That GRUB always reads this file, whatever folder it is in
+	mkdir -p /boot/efi/EFI/debian
+	stub=$(mktemp)
+	cat >"$stub" <<-CFG
+		# MaxOS
+		search --no-floppy --fs-uuid --set=root $(grub-probe --target=fs_uuid /boot)
+		set prefix=(\$root)/grub
+		configfile \$prefix/grub.cfg
+	CFG
+	put "$stub" /boot/efi/EFI/debian/grub.cfg
+	rm -f "$stub"
+	mkdir -p /boot/grub/x86_64-efi
+	cp /usr/lib/grub/x86_64-efi/*.mod /usr/lib/grub/x86_64-efi/*.lst /boot/grub/x86_64-efi/
+	# 64-bit processors behind 32-bit firmware, in some small tablets and laptops
+	if [ "$(cat /sys/firmware/efi/fw_platform_size 2>/dev/null)" = 32 ] && [ -d /usr/lib/grub/i386-efi ]; then
+		grub-install --target=i386-efi --efi-directory=/boot/efi --boot-directory=/boot --removable --no-nvram
+	fi
+
+	if [ -n "$(ls /sys/firmware/efi/efivars 2>/dev/null)" ]; then
+		id=$(lsblk -no PARTUUID "$partition")
+		if ! efibootmgr -v 2>/dev/null | grep -i 'MaxOS' | grep -qi "$id"; then
+			efibootmgr | sed -nE 's/^Boot([0-9A-F]{4})\*? MaxOS(\s.*)?$/\1/p' | while read -r old; do
+				efibootmgr -q -b "$old" -B || true
+			done
+			efibootmgr -q -c -d "/dev/$(lsblk -no PKNAME "$partition")" -p "$(lsblk -no PARTN "$partition" | tr -d ' ')" \
+				-L MaxOS -l '\EFI\MaxOS\shimx64.efi' || echo "The firmware did not store a boot entry." >&2
+		fi
+	fi
+fi
+
+if [ -n "$BIOS" ]; then
+	# The drive can have another name after moving to another computer
+	[ -e "$BIOS" ] || BIOS=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /boot)")
+	grub-install --target=i386-pc --boot-directory=/boot "$BIOS"
+fi

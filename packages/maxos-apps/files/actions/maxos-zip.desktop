@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Compress to a ZIP file
+Icon=archive-insert
+Profiles=any;
+
+[X-Action-Profile any]
+MimeTypes=all/all;
+Schemes=file;
+Exec=maxos-open --zip %F

@@ -1,0 +1,23 @@
+# MaxOS firewall: outgoing traffic is allowed, unexpected incoming traffic is
+# dropped. Rules people add in Settings live in /etc/maxos/firewall.d.
+table inet maxos_firewall
+delete table inet maxos_firewall
+table inet maxos_firewall {
+	set tcp_open { type inet_service; flags interval; }
+	set udp_open { type inet_service; flags interval; }
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lo" accept
+		meta l4proto { icmp, ipv6-icmp } accept
+		udp sport 547 udp dport 546 accept comment "DHCPv6 replies"
+		udp dport 5353 accept comment "finding printers and PCs (mDNS)"
+		udp sport 3702 accept comment "finding Windows PCs (WS-Discovery)"
+		iifname "virbr*" accept
+		iifname "waydroid0" accept
+		tcp dport @tcp_open accept
+		udp dport @udp_open accept
+	}
+}
+include "/etc/maxos/firewall.d/*.nft"

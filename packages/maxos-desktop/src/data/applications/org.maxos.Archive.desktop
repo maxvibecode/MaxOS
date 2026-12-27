@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Archives
+Comment=Open and create ZIP files
+Icon=org.maxos.Archive
+Exec=lxqt-archiver %U
+Categories=Utility;Archiving;
+Keywords=zip;rar;7z;tar;extract;compress;
+Terminal=false
+StartupWMClass=lxqt-archiver
+MimeType=application/zip;application/x-7z-compressed;application/x-rar;application/vnd.rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-bzip-compressed-tar;application/zstd;

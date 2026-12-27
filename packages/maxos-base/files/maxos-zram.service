@@ -1,0 +1,16 @@
+[Unit]
+Description=Swap space in compressed memory
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/maxos/zram start
+ExecStop=/usr/lib/maxos/zram stop
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,5 @@
+# Mobile internet: the service for modems starts when the computer has one, built in or as a USB stick.
+# Debian starts it on every computer; without a modem it would only wait.
+ACTION=="add", SUBSYSTEM=="wwan", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"
+ACTION=="add", SUBSYSTEM=="usbmisc", KERNEL=="cdc-wdm*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="tty[A-Z]*", DRIVERS=="option|option1|qcserial|sierra|hso|cdc_acm", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"

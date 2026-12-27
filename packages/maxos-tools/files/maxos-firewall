@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The firewall: maxos-firewall status [--json] | on | off | open SERVICE | close SERVICE
+
+SERVICE is ssh, files (shared folders), remote (a remote desktop server that you
+installed), phone (KDE Connect), or a port such as 8080/tcp."""
+import os
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import CONFIG, ok, read, run, show, write
+
+KNOWN = {"ssh": [("tcp", "22")], "files": [("tcp", "445"), ("tcp", "3702"), ("udp", "3702"), ("udp", "5355")],  # the folders, and what Windows looks for computers with
+         "remote": [("tcp", "3389"), ("tcp", "5900")],
+         "phone": [("tcp", "1714-1764"), ("udp", "1714-1764")]}
+FOLDER = CONFIG + "/firewall.d"
+
+
+def opened():
+    return sorted(f[:-4] for f in os.listdir(FOLDER) if f.endswith(".nft")) if os.path.isdir(FOLDER) else []
+
+
+def is_on():
+    return ok("systemctl", "is-active", "maxos-firewall.service")
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else "status"
+    names = [name.replace("_", "/") if re.match(r"^\d", name) else name for name in opened()]
+    if command == "status":
+        if "--json" in sys.argv:
+            return show({"on": is_on(), "open": names})
+        print("The firewall is " + ("on." if is_on() else "off."))
+        return print("Open for others: " + (", ".join(names) or "nothing"))
+    if os.geteuid():
+        os.execvp("pkexec", ["pkexec", "/usr/lib/maxos/admin", "firewall", *sys.argv[1:]])
+    if command in ("on", "off"):
+        run("systemctl", "enable" if command == "on" else "disable", "--now", "maxos-firewall.service")
+    elif command in ("open", "close") and len(sys.argv) > 2:
+        name = sys.argv[2]
+        ports = KNOWN.get(name) or [(m[2], m[1]) for m in [re.fullmatch(r"(\d{1,5}(?:-\d{1,5})?)/(tcp|udp)", name)] if m]
+        if not ports:
+            print(f"“{name}” is not a service the firewall knows, and not a port such as 8080/tcp.", file=sys.stderr)
+            sys.exit(1)
+        path = f"{FOLDER}/{name.replace('/', '_')}.nft"
+        if command == "open":
+            write(path, "".join(f"add element inet maxos_firewall {kind}_open {{ {port} }}\n" for kind, port in ports))
+        elif os.path.exists(path):
+            os.remove(path)
+        if is_on():
+            run("systemctl", "reload", "maxos-firewall.service")
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

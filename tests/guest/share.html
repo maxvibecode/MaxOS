@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. A page that asks for the screen, as video calls do. -->
+<!doctype html><title>Share</title><body style="background:#222;color:#eee;font:20px sans-serif"><button id=b style="font-size:30px;padding:30px 80px">Share my screen</button><p id=c>nothing shared</p><video id=v autoplay muted width=700></video>
+<script>
+b.onclick=()=>navigator.mediaDevices.getDisplayMedia({video:true}).then(s=>{v.srcObject=s;const t=s.getVideoTracks()[0];c.textContent='shared: '+t.label+' '+t.getSettings().width+'x'+t.getSettings().height}).catch(e=>c.textContent='failed: '+e.name+' '+e.message)
+</script>

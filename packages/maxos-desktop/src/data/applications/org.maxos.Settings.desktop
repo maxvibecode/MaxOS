@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Settings
+Comment=Change how MaxOS looks and works
+Icon=org.maxos.Settings
+Exec=maxos-settings
+Categories=Settings;System;
+Keywords=control panel;preferences;options;configuration;
+Terminal=false
+Actions=display;network;themes;
+
+[Desktop Action display]
+Name=Display
+Icon=ui:monitor
+Exec=maxos-settings display
+
+[Desktop Action network]
+Name=Network
+Icon=ui:globe
+Exec=maxos-settings network
+
+[Desktop Action themes]
+Name=Themes
+Icon=ui:sparkles
+Exec=maxos-settings themes

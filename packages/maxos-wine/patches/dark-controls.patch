@@ -1,0 +1,347 @@
+--- a/dlls/uxtheme/msstyles.h
++++ b/dlls/uxtheme/msstyles.h
+@@ -60,6 +60,8 @@
+     UINT dpi;
+     PTHEME_PARTSTATE partstate;
+     struct _THEME_CLASS *overrides;
++    BOOL dark;                  /* MaxOS: draw it in dark colors */
++    struct _THEME_CLASS *twin;  /* MaxOS: the dark version of this class */
+ 
+     struct _THEME_CLASS *next;
+ } THEME_CLASS, *PTHEME_CLASS;
+@@ -94,6 +96,8 @@
+ void MSSTYLES_CloseThemeFile(PTHEME_FILE tf);
+ HRESULT MSSTYLES_SetActiveTheme(PTHEME_FILE tf, BOOL setMetrics);
+ PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi);
++COLORREF MSSTYLES_DarkColor(COLORREF color);
++BOOL UXTHEME_IsDarkWindow(HWND hwnd);
+ HRESULT MSSTYLES_CloseThemeClass(PTHEME_CLASS tc);
+ BOOL MSSTYLES_LookupProperty(LPCWSTR pszPropertyName, int *dwPrimitive, int *dwId);
+ BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -209,6 +209,8 @@
+                         pcls->partstate = ps->next;
+                         free(ps);
+                     }
++                    if (pcls->twin) pcls->twin->signature = 0;
++                    free(pcls->twin);
+                     pcls->signature = 0;
+                     free(pcls);
+                 }
+@@ -456,6 +458,8 @@
+     cur->next = tf->classes;
+     cur->partstate = NULL;
+     cur->overrides = NULL;
++    cur->dark = FALSE;
++    cur->twin = NULL;
+     tf->classes = cur;
+     return cur;
+ }
+@@ -1038,6 +1042,51 @@
+         lstrcpynW(class_name, name, MAX_THEME_CLASS_NAME);
+ }
+ 
++/* MaxOS: programs with a dark mode ask for parts called "DarkMode_...". The
++ * built-in theme has none, so they are made from the light ones: the lightness
++ * is turned around, the hue stays. */
++COLORREF MSSTYLES_DarkColor(COLORREF color)
++{
++    int r = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
++    int shift = 255 - max(r, max(g, b)) - min(r, min(g, b));
++
++    return RGB(32 + (r + shift) * 193 / 255, 32 + (g + shift) * 193 / 255, 32 + (b + shift) * 193 / 255);
++}
++
++static PTHEME_CLASS find_class(LPCWSTR app, LPCWSTR name, BOOL *dark)
++{
++    PTHEME_CLASS cls = NULL;
++
++    *dark = FALSE;
++    if (app)
++    {
++        cls = MSSTYLES_FindClass(tfActiveTheme, app, name);
++        if (!cls && !wcsnicmp(app, L"DarkMode", 8))
++        {
++            *dark = TRUE;
++            if (app[8] == '_' && app[9]) cls = MSSTYLES_FindClass(tfActiveTheme, app + 9, name);
++        }
++    }
++    /* Fall back to default class if the specified subclass is not found */
++    if (!cls) cls = MSSTYLES_FindClass(tfActiveTheme, NULL, name);
++    return cls;
++}
++
++static PTHEME_CLASS get_dark_twin(PTHEME_CLASS cls)
++{
++    PTHEME_CLASS twin;
++
++    if (!cls->twin && (twin = malloc(sizeof(*twin))))
++    {
++        *twin = *cls;
++        twin->refcount = 0;
++        twin->dark = TRUE;
++        twin->twin = NULL;
++        if (InterlockedCompareExchangePointer((void **)&cls->twin, twin, NULL)) free(twin);
++    }
++    return cls->twin ? cls->twin : cls;
++}
++
+ /***********************************************************************
+  *      MSSTYLES_OpenThemeClass
+  *
+@@ -1058,6 +1107,7 @@
+     LPCWSTR start;
+     LPCWSTR end;
+     DWORD len;
++    BOOL dark = FALSE;
+ 
+     if(!tfActiveTheme) {
+         TRACE("there is no active theme\n");
+@@ -1079,9 +1129,7 @@
+         if (szAppName[0] && pszAppName)
+             return NULL;
+ 
+-        cls = MSSTYLES_FindClass(tfActiveTheme, szAppName[0] ? szAppName : pszAppName, szClassName);
+-        /* Fall back to default class if the specified subclass is not found */
+-        if (!cls) cls = MSSTYLES_FindClass(tfActiveTheme, NULL, szClassName);
++        cls = find_class(szAppName[0] ? szAppName : pszAppName, szClassName, &dark);
+ 
+         if(cls) break;
+     }
+@@ -1092,11 +1140,10 @@
+         if (szAppName[0] && pszAppName)
+             return NULL;
+ 
+-        cls = MSSTYLES_FindClass(tfActiveTheme, szAppName[0] ? szAppName : pszAppName, szClassName);
+-        /* Fall back to default class if the specified subclass is not found */
+-        if (!cls) cls = MSSTYLES_FindClass(tfActiveTheme, NULL, szClassName);
++        cls = find_class(szAppName[0] ? szAppName : pszAppName, szClassName, &dark);
+     }
+     if(cls) {
++        if (dark) cls = get_dark_twin(cls);
+         TRACE("Opened app %s, class %s from list %s\n", debugstr_w(cls->szAppName), debugstr_w(cls->szClassName), debugstr_w(pszClassList));
+ 	cls->tf = tfActiveTheme;
+         InterlockedIncrement(&cls->tf->refcount);
+@@ -1180,6 +1227,56 @@
+     return NULL;
+ }
+ 
++/* MaxOS: turn an image of the theme into its dark version */
++static void make_dark(HBITMAP bmp)
++{
++    DIBSECTION dib;
++    COLORREF color;
++    int x, y, size, stride;
++    BYTE *p;
++
++    if (!bmp || GetObjectW(bmp, sizeof(dib), &dib) != sizeof(dib)) return;
++
++    if (dib.dsBm.bmBitsPixel <= 8)
++    {
++        RGBQUAD colors[256];
++        HDC hdc = CreateCompatibleDC(NULL);
++        HBITMAP prev = SelectObject(hdc, bmp);
++        UINT i, count = GetDIBColorTable(hdc, 0, 256, colors);
++
++        for (i = 0; i < count; i++)
++        {
++            color = RGB(colors[i].rgbRed, colors[i].rgbGreen, colors[i].rgbBlue);
++            if (color == DEFAULT_TRANSPARENT_COLOR) continue;
++            color = MSSTYLES_DarkColor(color);
++            colors[i].rgbRed = GetRValue(color);
++            colors[i].rgbGreen = GetGValue(color);
++            colors[i].rgbBlue = GetBValue(color);
++        }
++        SetDIBColorTable(hdc, 0, count, colors);
++        SelectObject(hdc, prev);
++        DeleteDC(hdc);
++        return;
++    }
++
++    if ((dib.dsBm.bmBitsPixel != 24 && dib.dsBm.bmBitsPixel != 32) || dib.dsBmih.biCompression != BI_RGB) return;
++    size = dib.dsBm.bmBitsPixel / 8;
++    stride = (dib.dsBmih.biWidth * size + 3) & ~3;
++    for (y = 0; y < abs(dib.dsBmih.biHeight); y++)
++    {
++        p = (BYTE *)dib.dsBm.bmBits + stride * y;
++        for (x = 0; x < dib.dsBmih.biWidth; x++, p += size)
++        {
++            color = RGB(p[2], p[1], p[0]);
++            if (color == DEFAULT_TRANSPARENT_COLOR) continue;
++            color = MSSTYLES_DarkColor(color);
++            p[2] = GetRValue(color);
++            p[1] = GetGValue(color);
++            p[0] = GetBValue(color);
++        }
++    }
++}
++
+ /* Prepare a bitmap to be used for alpha blending */
+ static BOOL prepare_alpha (HBITMAP bmp, BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+ {
+@@ -1308,7 +1405,7 @@
+ 
+ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha, BOOL *hasDefaultTransparentColour)
+ {
+-    WCHAR szFile[MAX_PATH];
++    WCHAR szFile[MAX_PATH], key[MAX_PATH];
+     LPWSTR tmp;
+     PTHEME_IMAGE img;
+     BOOL has_default;
+@@ -1321,11 +1418,14 @@
+         if(*tmp == '.') *tmp = '_';
+     } while(*tmp++);
+ 
++    lstrcpynW(key, szFile, ARRAY_SIZE(key) - 6);
++    if (tc->dark) wcscat(key, L"~dark");
++
+     /* Try to locate in list of loaded images */
+     img = tc->tf->images;
+     while (img)
+     {
+-        if (lstrcmpiW (szFile, img->name) == 0)
++        if (lstrcmpiW (key, img->name) == 0)
+         {
+             TRACE ("found %p %s: %p\n", img, debugstr_w (img->name), img->image);
+             *hasAlpha = img->hasAlpha;
+@@ -1338,13 +1438,14 @@
+     /* Not found? Load from resources */
+     img = malloc(sizeof(*img));
+     img->image = LoadImageW(tc->hTheme, szFile, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
++    if (tc->dark) make_dark(img->image);
+     prepare_alpha (img->image, hasAlpha, &has_default);
+     img->hasAlpha = *hasAlpha;
+     img->hasDefaultTransparentColour = has_default;
+     if (hasDefaultTransparentColour)
+         *hasDefaultTransparentColour = has_default;
+     /* ...and stow away for later reuse. */
+-    lstrcpyW (img->name, szFile);
++    lstrcpyW (img->name, key);
+     img->next = tc->tf->images;
+     tc->tf->images = img;
+     TRACE ("new %p %s: %p\n", img, debugstr_w (img->name), img->image);
+--- a/dlls/uxtheme/property.c
++++ b/dlls/uxtheme/property.c
+@@ -58,6 +58,7 @@
+                              int iPropId, COLORREF *pColor)
+ {
+     PTHEME_PROPERTY tp;
++    HRESULT hr;
+ 
+     TRACE("(%d, %d, %d)\n", iPartId, iStateId, iPropId);
+     if(!hTheme)
+@@ -65,7 +66,10 @@
+ 
+     if(!(tp = MSSTYLES_FindProperty(hTheme, iPartId, iStateId, TMT_COLOR, iPropId)))
+         return E_PROP_ID_UNSUPPORTED;
+-    return MSSTYLES_GetPropertyColor(tp, pColor);
++    hr = MSSTYLES_GetPropertyColor(tp, pColor);
++    if (SUCCEEDED(hr) && ((PTHEME_CLASS)hTheme)->dark && iPropId != TMT_TRANSPARENTCOLOR)
++        *pColor = MSSTYLES_DarkColor(*pColor);
++    return hr;
+ }
+ 
+ /***********************************************************************
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -1800,8 +1800,13 @@
+     }
+ 
+     if(!options || !(options->dwFlags & DTT_TEXTCOLOR)) {
+-        if(FAILED(GetThemeColor(hTheme, iPartId, iStateId, TMT_TEXTCOLOR, &textColor)))
++        if(FAILED(GetThemeColor(hTheme, iPartId, iStateId, TMT_TEXTCOLOR, &textColor))) {
+             textColor = GetTextColor(hdc);
++            /* MaxOS: black text can't be read on a dark part */
++            if (((PTHEME_CLASS)hTheme)->dark
++                    && GetRValue(textColor) + GetGValue(textColor) + GetBValue(textColor) < 384)
++                textColor = MSSTYLES_DarkColor(textColor);
++        }
+     }
+ 
+     hr = GetThemeFont(hTheme, hdc, iPartId, iStateId, fontProp, &logfont);
+--- a/dlls/uxtheme/scrollbar.c
++++ b/dlls/uxtheme/scrollbar.c
+@@ -44,7 +44,8 @@
+     if (bar == SB_CTL)
+         theme = GetWindowTheme(hwnd);
+     else
+-        theme = OpenThemeDataForDpi(NULL, WC_SCROLLBARW, GetDpiForWindow(hwnd));
++        theme = OpenThemeDataForDpi(NULL, UXTHEME_IsDarkWindow(hwnd) ? L"DarkMode_Explorer::ScrollBar" : WC_SCROLLBARW,
++                                    GetDpiForWindow(hwnd));
+ 
+     if (!theme)
+     {
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -579,6 +579,9 @@
+     return S_OK;
+ }
+ 
++BOOLEAN WINAPI ShouldAppsUseDarkMode(void);
++BOOLEAN WINAPI IsDarkModeAllowedForWindow(HWND hwnd);
++
+ /***********************************************************************
+  *      UXTHEME_SetWindowProperty
+  *
+@@ -613,9 +616,18 @@
+     return NULL;
+ }
+ 
++/* MaxOS: whether a program asked for dark controls in this window */
++BOOL UXTHEME_IsDarkWindow(HWND hwnd)
++{
++    WCHAR app[256];
++
++    if (!UXTHEME_GetWindowProperty(hwnd, atSubAppName, app, ARRAY_SIZE(app))) return FALSE;
++    return !wcsnicmp(app, L"DarkMode", 8) || (IsDarkModeAllowedForWindow(hwnd) && ShouldAppsUseDarkMode());
++}
++
+ static HTHEME open_theme_data(HWND hwnd, LPCWSTR pszClassList, DWORD flags, UINT dpi)
+ {
+-    WCHAR szAppBuff[256];
++    WCHAR szAppBuff[256 + 9], dark[256];
+     WCHAR szClassBuff[256];
+     LPCWSTR pszAppName;
+     LPCWSTR pszUseClassList;
+@@ -633,7 +645,13 @@
+ 
+     if(bThemeActive)
+     {
+-        pszAppName = UXTHEME_GetWindowProperty(hwnd, atSubAppName, szAppBuff, ARRAY_SIZE(szAppBuff));
++        pszAppName = UXTHEME_GetWindowProperty(hwnd, atSubAppName, szAppBuff, 256);
++        if (pszAppName && wcsnicmp(pszAppName, L"DarkMode", 8) && UXTHEME_IsDarkWindow(hwnd))
++        {
++            wcscpy(dark, pszAppName);
++            wcscpy(szAppBuff, L"DarkMode_");
++            wcscat(szAppBuff, dark);
++        }
+         /* If SetWindowTheme was used on the window, that overrides the class list passed to this function */
+         pszUseClassList = UXTHEME_GetWindowProperty(hwnd, atSubIdList, szClassBuff, ARRAY_SIZE(szClassBuff));
+         if(!pszUseClassList)
+@@ -1302,8 +1320,12 @@
+  */
+ BOOLEAN WINAPI AllowDarkModeForWindow(HWND hwnd, BOOLEAN allow)
+ {
+-    FIXME("%p %d: stub\n", hwnd, allow);
+-    return FALSE;
++    BOOLEAN before = IsDarkModeAllowedForWindow(hwnd);
++
++    TRACE("%p %d\n", hwnd, allow);
++    if (allow) SetPropW(hwnd, L"__wine_uxtheme_dark", (HANDLE)1);
++    else RemovePropW(hwnd, L"__wine_uxtheme_dark");
++    return before;
+ }
+ 
+ /**********************************************************************
+@@ -1331,8 +1353,8 @@
+  */
+ BOOLEAN WINAPI IsDarkModeAllowedForWindow(HWND hwnd)
+ {
+-    FIXME("%p: stub\n", hwnd);
+-    return FALSE;
++    TRACE("%p\n", hwnd);
++    return GetPropW(hwnd, L"__wine_uxtheme_dark") != NULL;
+ }
+ 
+ /**********************************************************************

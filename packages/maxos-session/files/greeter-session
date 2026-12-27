@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The sign-in screen: the simple window manager with one full-screen program.
+if [ -r /etc/default/locale ]; then . /etc/default/locale; export LANG; fi
+if [ -r /etc/default/keyboard ]; then
+	. /etc/default/keyboard
+	export XKB_DEFAULT_LAYOUT="${XKBLAYOUT:-us}" XKB_DEFAULT_VARIANT="${XKBVARIANT:-}"
+fi
+export HOME=/var/lib/maxos/greeter XDG_CONFIG_HOME=/var/lib/maxos/greeter/config XDG_CACHE_HOME=/var/lib/maxos/greeter/cache
+export XDG_CURRENT_DESKTOP=MaxOS QT_QPA_PLATFORM=wayland XCURSOR_THEME=MaxOS XCURSOR_SIZE=24
+export WLR_RENDERER=pixman GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
+exec systemd-cat --identifier=maxos-greeter dbus-run-session -- maxwm-lite -C /usr/share/maxos/greeter -S /usr/bin/maxos-greeter

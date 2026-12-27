@@ -1,0 +1,89 @@
+# Debian packages in the MaxOS image. One or more names per line; # starts a comment.
+# Stacks named in packages/maxos-base/files/apt-preferences come from trixie-backports.
+
+# --- Core system
+systemd systemd-sysv systemd-resolved systemd-timesyncd udev dbus
+libpam-systemd libpam-cap libpam-modules libpam-runtime libnss-myhostname libnss-systemd
+kmod procps psmisc iproute2 iputils-ping linux-sysctl-defaults apparmor systemd-cryptsetup ca-certificates locales tzdata sudo
+bash-completion less nano file man-db manpages login passwd adduser hostname
+apt apt-utils lsb-release debconf-i18n debian-archive-keyring gpgv logrotate
+initramfs-tools zstd xz-utils bzip2 cpio polkitd pkexec libglib2.0-bin
+keyboard-configuration console-setup kbd python3 python3-gi python3-dbus
+
+# --- Kernel, firmware and boot
+linux-image-amd64
+firmware-linux-free
+firmware-amd-graphics firmware-intel-graphics
+firmware-nvidia-graphics firmware-misc-nonfree
+firmware-intel-sound firmware-intel-misc
+firmware-sof-signed firmware-iwlwifi firmware-realtek
+firmware-atheros firmware-brcm80211
+firmware-mediatek firmware-libertas
+firmware-ti-connectivity firmware-cirrus
+firmware-bnx2 firmware-bnx2x
+firmware-ath9k-htc firmware-carl9170
+bluez-firmware firmware-zd1211 amd64-microcode intel-microcode
+live-boot live-boot-initramfs-tools
+grub-common grub2-common grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed
+grub-efi-ia32-bin shim-signed shim-helpers-amd64-signed mokutil efibootmgr os-prober
+plymouth
+
+# --- Disks and file systems
+btrfs-progs e2fsprogs xfsprogs dosfstools exfatprogs ntfs-3g cryptsetup cryptsetup-initramfs
+lvm2 parted gdisk fdisk udisks2 gvfs gvfs-backends gvfs-fuse fuse3 libfuse2t64
+cifs-utils smbclient nfs-common wsdd2 squashfs-tools
+# Phones and cameras
+libmtp-runtime usbmuxd eject
+
+# --- Network
+network-manager dnsmasq-base wpasupplicant iw rfkill wireless-regdb avahi-daemon libnss-mdns
+network-manager-openvpn openssh-client curl wget rsync nftables modemmanager
+net-tools bind9-dnsutils traceroute netcat-openbsd usb-modeswitch ppp
+# Remote Desktop, also for the programs in the Windows virtual machine
+freerdp3-x11
+
+# --- Sound
+pipewire pipewire-bin pipewire-pulse
+pipewire-alsa pipewire-jack wireplumber
+libspa-0.2-bluetooth libspa-0.2-modules
+# Cameras of newer Intel laptops, which are not on USB
+libspa-0.2-libcamera
+alsa-ucm-conf alsa-topology-conf alsa-utils rtkit
+
+# --- Bluetooth, printers, scanners, power
+bluez cups cups-client cups-filters ipp-usb printer-driver-gutenprint
+printer-driver-splix printer-driver-brlaser foomatic-db-compressed-ppds openprinting-ppds
+system-config-printer-udev cups-pk-helper python3-smbc sane-airscan sane-utils upower power-profiles-daemon fwupd fwupd-amd64-signed bolt
+qemu-guest-agent spice-vdagent
+
+# --- Graphics
+libgl1-mesa-dri libegl-mesa0 libglx-mesa0
+mesa-libgallium mesa-vulkan-drivers libgbm1
+mesa-va-drivers intel-media-va-driver i965-va-driver
+libwayland-client0 libwayland-server0
+libwayland-egl1 libwayland-cursor0
+libxkbcommon0 libxkbcommon-x11-0
+xwayland greetd
+
+# --- Desktop plumbing
+xdg-utils xdg-user-dirs desktop-file-utils shared-mime-info
+xdg-desktop-portal xdg-desktop-portal-gtk
+gnome-keyring libpam-gnome-keyring at-spi2-core orca speech-dispatcher-espeak-ng dconf-gsettings-backend gsettings-desktop-schemas
+wl-clipboard grim slurp libnotify-bin
+nm-connection-editor system-config-printer ffmpegthumbnailer
+librsvg2-common qt6-image-formats-plugins kimageformat6-plugins hunspell-en-us
+
+# --- Apps
+firefox-esr flatpak
+
+# --- Fonts (all free licences)
+fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fontconfig
+
+# --- Everyday command-line tools. Others are one "app install NAME" away, and the
+# terminal offers that when somebody types the name of one.
+unzip zip p7zip-full tree pciutils usbutils bc vim-tiny
+time acl attr whiptail patch xxd xauth
+
+# Windows programs: films inside games and programs, and signing in to Windows servers
+gstreamer1.0-libav winbind

@@ -1,0 +1,19 @@
+{
+ "format": 1,
+ "name": "Mist",
+ "mode": "light",
+ "colors": {
+  "accent": "#2f7f9e",
+  "accent2": "#6b8fb8",
+  "base": "#eef3f6"
+ },
+ "wallpaper": {
+  "file": "mist"
+ },
+ "glass": {
+  "opacity": 0.6
+ },
+ "shadow": {
+  "opacity": 0.25
+ }
+}

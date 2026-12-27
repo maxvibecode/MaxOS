@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Printers
+Comment=Add printers and see what is printing
+Icon=org.maxos.Printers
+Exec=maxos-settings printers
+Categories=System;Settings;
+Keywords=print;scanner;cups;
+Terminal=false
+NoDisplay=false

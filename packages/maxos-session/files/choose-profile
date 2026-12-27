@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# choose-profile MEMORY THREADS GLES RENDERER SPEED PIXELS
+# Prints the profile that fits: lite, balanced or full. MEMORY in MB, GLES as "3.2",
+# SPEED as measured by maxos-gpu in million points a second, PIXELS of all screens.
+#
+#   full      the card draws live glass with less than about a sixteenth of its time
+#   balanced  it draws glass over the still wallpaper without effort
+#   lite      it can't, or the processor has to draw, or there is less than 4 GB of memory
+#
+# Names of cards don't matter: what counts is how fast a card really draws for the screens
+# it has. Only without a measurement does its OpenGL version decide.
+memory=$1 threads=$2 version=$3 renderer=$4 speed=${5:-0} pixels=${6:-0}
+if [ "$pixels" -lt 2073600 ]; then pixels=2073600; fi # at least 1920 x 1080
+need=$((pixels * 60 / 1000000))                       # million points a second, once each
+case $renderer in
+'' | *llvmpipe* | *softpipe* | *swrast* | *"Software Rasterizer"*) profile=lite ;;
+*)
+	if [ "$speed" -gt 0 ]; then
+		if [ "$speed" -ge $((need * 16)) ]; then
+			profile=full
+		elif [ "$speed" -ge $((need * 5 / 2)) ]; then
+			profile=balanced
+		else
+			profile=lite
+		fi
+	else
+		case $version in 3.*) profile=balanced ;; *) profile=lite ;; esac
+	fi
+	;;
+esac
+# Live glass needs OpenGL ES 3 and a processor that has a moment to spare
+case $version in 3.*) ;; *) if [ "$profile" = full ]; then profile=balanced; fi ;; esac
+if [ "$threads" -le 2 ] && [ "$profile" = full ]; then profile=balanced; fi
+if [ "$memory" -lt 3900 ]; then profile=lite; fi
+echo "$profile"

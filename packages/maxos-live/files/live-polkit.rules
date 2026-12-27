@@ -1,0 +1,6 @@
+// The live session has no password, so nothing should ask for one.
+polkit.addRule(function(action, subject) {
+	if (subject.user == "live" && subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

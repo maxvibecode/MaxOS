@@ -1,0 +1,16 @@
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -906,7 +906,12 @@
+     }
+ 
+     if (!(family = find_family_from_name( family_name ))) return NULL;
+-    return family_find_face_from_filename( family, file_name );
++    if ((face = family_find_face_from_filename( family, file_name ))) return face;
++    /* MaxOS: the lists name Microsoft's files; take the font that stands in for them */
++    if (family->replacement)
++        LIST_FOR_EACH_ENTRY( face, get_family_face_list( family ), struct gdi_font_face, entry )
++            if (face->file && !(face->ntmFlags & (NTM_BOLD | NTM_ITALIC))) return face;
++    return NULL;
+ }
+ 
+ static BOOL add_family_replacement( const WCHAR *new_name, const WCHAR *replace )

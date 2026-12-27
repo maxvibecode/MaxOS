@@ -1,0 +1,41 @@
+--- a/include/wlr/xwayland/xwayland.h
++++ b/include/wlr/xwayland/xwayland.h
+@@ -163,6 +163,8 @@
+ 	size_t protocols_len;
+ 
+ 	uint32_t decorations;
++	/* MaxOS: 0x20 when the program wants no Minimize button, 0x40 for Maximize */
++	uint32_t missing_buttons;
+ 	xcb_icccm_wm_hints_t *hints;
+ 	xcb_size_hints_t *size_hints;
+ 	/*
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -978,6 +978,7 @@
+ 		xcb_get_property_reply_t *reply) {
+ 	if (xcb_get_property_value_length(reply) == 0) {
+ 		xsurface->decorations = 0;
++		xsurface->missing_buttons = 0;
+ 		wl_signal_emit_mutable(&xsurface->events.set_decorations, NULL);
+ 		return;
+ 	}
+@@ -989,6 +990,19 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * MaxOS: a button is missing when both the allowed functions and the
++	 * decorations leave it out. One of them alone doesn't count: Wine takes
++	 * functions away while a dialog is open, others only name the frame.
++	 */
++	xsurface->missing_buttons = 0;
++	if ((motif_hints[MWM_HINTS_FLAGS_FIELD] & 3) == 3
++			&& !(motif_hints[1] & 1) && !(motif_hints[MWM_HINTS_DECORATIONS_FIELD] & MWM_DECOR_ALL)) {
++		uint32_t shown = motif_hints[MWM_HINTS_DECORATIONS_FIELD];
++		xsurface->missing_buttons = (motif_hints[1] & (1 << 3) || shown & 0x20 ? 0 : 0x20)
++			| (motif_hints[1] & (1 << 4) || shown & 0x40 ? 0 : 0x40);
++	}
++
+ 	if (motif_hints[MWM_HINTS_FLAGS_FIELD] & MWM_HINTS_DECORATIONS) {
+ 		xsurface->decorations = WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
+ 		uint32_t decorations = motif_hints[MWM_HINTS_DECORATIONS_FIELD];

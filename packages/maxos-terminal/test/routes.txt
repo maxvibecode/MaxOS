@@ -1,0 +1,343 @@
+# Who runs a line: B Bash, W Command Prompt, P PowerShell, M Bash with parts for the Command Prompt.
+# Checked by test/routes.sh
+# --- Bash stays Bash
+B ls
+B ls -la /etc
+B ls -Rl
+B cd
+B cd ~
+B cd /tmp
+B cd -
+B cd ..
+B echo hello
+B echo "a & b"
+B echo $HOME
+B echo a\nb
+B echo 100%
+B printf "%s%d\n" a 5
+B date
+B date +%Y%m%d
+B date +%Y-%m-%d_%H%M
+B ip a
+B ip a | grep inet
+B find . -name "*.txt"
+B find . -type f -exec ls {} \;
+B sort -u file.txt
+B sort file.txt
+B time ls
+B timeout 5 ls
+B kill -9 1234
+B ps aux
+B ps -ef | grep bash
+B cat /etc/passwd | sort | uniq -c
+B for f in *.txt; do echo $f; done
+B for ((i=0;i<3;i++)); do echo $i; done
+B while true; do sleep 1; done
+B if [ -f x ]; then echo yes; fi
+B if test -d /tmp; then echo yes; fi
+B [ -f x ] && echo yes
+B [[ $a == b ]] && echo yes
+B X=5
+B X=5 env
+B export PATH=$PATH:/opt/bin
+B $EDITOR file
+B $(which ls) -l
+B "$HOME/bin/x" --help
+B sudo apt update
+B sudo apt-get install -y vim
+B apt-get install vim
+B add-apt-repository ppa:x/y
+B grep -r "foo\|bar" .
+B sed -e 's/a\/b/c/' file
+B awk '{print $1 " > " $2}' file
+B awk '{ printf "%d%s\n", $1, $2 }' file
+B git commit -m "Get-Process is nice"
+B git log --oneline | head
+B ./configure --prefix=/usr
+B python3 -c 'print(1)'
+B echo hi > out.txt
+B echo hi >> out.txt 2>&1
+B make -j8 && sudo make install
+B function hello { echo hi; }
+B hello() { echo hi; }
+B (cd /tmp && ls)
+B { echo a; echo b; }
+B tar xf a.tar.gz -C /tmp
+B curl -s https://example.com/a?b=1&c=2
+B ls /home
+B mkdir -p a/b/c
+B mkdir work
+B rm -rf /tmp/x
+B rmdir work
+B cp -r a b
+B mv a b
+B ping -c 4 localhost
+B hostname
+B whoami
+B tree -L 2
+B set -e
+B set -- a b
+B set
+B type ls
+B exit
+B exit 3
+B history
+B man ls
+B more /etc/passwd
+B chmod +x run
+B ssh me@host "ls /"
+B systemctl status cups
+B shutdown -h now
+B shutdown +5
+B test -f x || echo no
+B export A=1; echo $A
+B # Get-Process
+B cat <<< hello
+B diff a b
+B wc -l < file
+B true
+B echo %
+B echo "50% of 100%"
+B ls | sort -r
+B echo {1..5}
+B alias ll='ls -l'
+B unalias ll
+B source ~/.bashrc
+B . ~/.bashrc
+B nohup sleep 100 &
+B jobs
+B fg
+B kill %1
+B dir -la
+B seq 1 10 | sort -n
+# --- Command Prompt
+W dir
+W DIR
+W dir /b
+W dir /s /b *.txt
+W dir C:\Users
+W dir "C:\Program Files"
+W dir *.txt
+W ipconfig
+W ipconfig /all
+W IPCONFIG
+W ipconfig.exe /all
+W ipconfig | findstr IPv4
+M ipconfig | grep IPv4
+W tasklist
+W tasklist /fi "imagename eq bash"
+W tasklist | findstr /i bash
+W taskkill /im notepad.exe /f
+W cls
+W copy a.txt b.txt
+W copy C:\Users\a.txt D:\
+W del a.txt
+W del /q *.tmp
+W md work
+W mkdir a\b\c
+W mkdir C:\Users\Public\x
+W rd /s /q work
+W rmdir /s work
+W ren a.txt b.txt
+W move a.txt b
+W type C:\Users\x.txt
+W type a.txt
+W type a.txt b.txt
+B type nothing.txt
+B type -a ls
+B type /usr/bin/ls
+W type a.txt | find /i "hello"
+W find /i "hello" a.txt
+W find /c /v "" a.txt
+B find /nowhere -name x
+W sort /r a.txt
+W sort /+3 a.txt
+B sort -r a.txt
+W timeout /t 5
+W timeout /t 5 /nobreak
+W xcopy a b /s /e
+W robocopy a b /mir
+W systeminfo
+W ver
+W cd C:\Users
+W cd /d D:\Games
+W cd..
+W cd ..\..
+W cd \
+W cd\
+W D:
+W c:
+W echo %PATH%
+W echo %USERNAME%
+W echo %CD% & dir
+W echo.
+W set X=1
+W set /a 5+3
+W set /p NAME=Name:
+W set "A=b c"
+W if exist a.txt echo yes
+W if not exist a.txt echo no
+W if "%X%"=="1" echo one
+W if %X% equ 1 echo one
+W if /i "a"=="A" echo same
+W for %i in (a b c) do echo %i
+W for /l %i in (1,1,5) do echo %i
+W for /f "tokens=1" %a in ('dir /b') do echo %a
+W ping -n 4 localhost
+W ping -t localhost
+W ping localhost -t
+W tracert example.com
+W netstat -ano
+W netstat -ano | findstr :80
+W route print
+W whoami /all
+W hostname && ipconfig
+W tree /f
+W tree C:\Users /f
+W shutdown /s /t 60
+W shutdown /a
+W shutdown -s -t 0
+W net user
+W net start
+W net use
+W attrib +r a.txt
+W where notepad
+W assoc .txt
+W title Hello
+W color 0a
+W pause
+W start notepad
+W start .
+W start https://example.com
+W call x.bat
+W rem a remark
+W :: a remark
+W @echo off
+W findstr /s "text" *.txt
+W powershell -Command "Get-Date"
+W cmd /c dir
+W wmic cpu get name
+W reg query HKCU\Software
+W schtasks /query
+W sc query
+W winget install vlc
+W choco install git -y
+W notepad
+W notepad C:\Users\a.txt
+W calc
+W taskmgr
+W win find "text" a.txt
+W win sort a.txt
+W win type a.txt
+W win dir
+W type a.txt | findstr x | win find "y"
+W exit /b
+W date /t
+W pushd C:\Users
+W where /r . *.txt
+W FIND "x" a.txt
+W tasklist & echo done
+W systeminfo | more
+W tasklist | find "bash"
+W tasklist | sort
+W dir /b | find /c "txt"
+W dir & hostname
+# --- both in one line
+M ipconfig | awk '{print $1}'
+M dir /b | grep txt | wc -l
+M tasklist | sort -r | head -3
+M cd C:\Users && ls -la
+M dir /b & ls
+M ls | win sort
+M ls -la | findstr txt
+M ipconfig > out.txt && cat out.txt
+B for f in a b; do echo $f; ipconfig; done
+B echo $(ipconfig | grep IPv4)
+B ls C:\Users
+B cat C:\Users\x.txt | head -1
+B cp a.txt %TEMP%
+# --- PowerShell
+P Get-Process
+P get-process
+P Get-Process | Sort-Object CPU -Descending | Select-Object -First 5
+P Get-Process | sort CPU -Descending | select -First 5
+P Get-ChildItem -Recurse -Filter *.txt
+P gci
+P gci | % { $_.Name }
+P gci | ? { $_.Length -gt 1kb }
+P Get-Content a.txt | grep x
+P $x = 5
+P $x=5
+P $x += 1
+P $env:PATH
+P $env:FOO = "bar"
+P $PSVersionTable.PSVersion
+P [math]::Round(3.7)
+P [int]"5" + 3
+P [System.Environment]::OSVersion
+P [Environment]::MachineName
+P @(1,2,3)
+P @{a=1}
+P (Get-Date).Year
+P (Get-ChildItem).Count
+P (1 + 2) * 3
+P 5 + 3
+P 1..10
+P 1..5 | ForEach-Object { $_ * 2 }
+P 2GB / 1MB
+P "text".Length
+P "a","b" | Sort-Object
+P 'a b c' -split ' '
+P & { 5 }
+P & "./x.ps1"
+P foreach ($i in 1..3) { $i }
+P for ($i=0; $i -lt 3; $i++) { $i }
+P if ($x -eq 5) { "yes" }
+P if (Test-Path x) { "yes" } else { "no" }
+P while ($x -lt 5) { $x++ }
+P switch ($x) { 5 { "five" } }
+P try { 1/0 } catch { "no" }
+P do { $x++ } while ($x -lt 5)
+P function Get-Weather { "sun" }
+P function hello { Write-Host hi }
+P function add($a, $b) { return $a + $b }
+P Write-Host "hello" -ForegroundColor Green
+P Write-Output hi; ls
+P ls -Recurse
+P ls -Filter *.txt
+P dir -Recurse
+P rm x -Recurse -Force
+P cp a b -Recurse
+P ps | sort CPU -Descending
+P sleep -Seconds 2
+P Invoke-WebRequest https://example.com
+P iwr https://example.com -OutFile a.html
+P irm https://example.com/a.json
+P Test-NetConnection localhost -Port 80
+P Get-Service | Where-Object Status -eq Running
+P Get-NetIPAddress
+P Start-Process notepad
+P Stop-Process -Name firefox
+P New-Item -ItemType Directory work
+P Set-Location C:\Users
+P Get-Help Get-Process
+P ipconfig | Select-String IPv4
+P . .\profile.ps1
+P 5 -eq 5
+P $a, $b = 1, 2
+P Get-Date -Format "yyyy-MM-dd"
+P ConvertTo-Json @{a=1}
+P "$(Get-Date)" | Out-File a.txt
+P Import-Module MaxOS
+P Get-Command *net*
+P win Get-Process
+P x.ps1
+P .\x.ps1 -Name y
+P ./x.ps1
+# --- Scripts and programs by their name
+W run.bat
+W .\run.bat a b
+W run
+W setup.exe /S
+W .\setup.exe
+B build.sh

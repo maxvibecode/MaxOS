@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Run in the terminal
+Comment=Runs a script
+Exec=maxos-open %f
+Icon=org.maxos.Terminal
+NoDisplay=true
+MimeType=application/x-bat;application/x-powershell;application/x-shellscript;

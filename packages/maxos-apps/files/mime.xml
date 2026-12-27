@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-maxtheme">
+    <comment>MaxOS theme</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="preferences-desktop-theme"/>
+    <glob pattern="*.maxtheme"/>
+  </mime-type>
+  <mime-type type="application/x-powershell">
+    <comment>PowerShell script</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ps1"/>
+    <glob pattern="*.psm1"/>
+  </mime-type>
+  <mime-type type="application/x-bat">
+    <comment>Command Prompt script</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.bat"/>
+    <glob pattern="*.cmd"/>
+  </mime-type>
+  <mime-type type="application/x-ms-shortcut">
+    <comment>Windows shortcut</comment>
+    <glob pattern="*.lnk"/>
+  </mime-type>
+</mime-info>

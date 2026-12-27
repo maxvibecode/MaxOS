@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opens the terminal:   maxos-terminal [--admin] [--stay] [-e COMMAND...] [FOLDER]
+# QTerminal starts what SHELL names; maxsh sets it back to Bash for the programs inside.
+if [ -x /usr/bin/maxsh ]; then export SHELL=/usr/bin/maxsh; fi
+stay=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--admin) exec qterminal -e sudo -i maxsh ;;
+	--stay) stay=yes; shift ;;
+	-e | --)
+		shift
+		if [ -n "$stay" ]; then exec qterminal -e /usr/lib/maxos/stay "$@"; fi
+		exec qterminal -e "$@"
+		;;
+	*)
+		if [ -d "$1" ]; then exec qterminal --workdir "$1"; fi
+		shift
+		;;
+	esac
+done
+exec qterminal

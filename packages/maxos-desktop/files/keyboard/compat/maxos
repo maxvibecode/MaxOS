@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Shift, Ctrl, Alt and AltGr stay pressed until the next other key. Pressed twice, they stay until they are pressed again.
+partial xkb_compatibility "sticky" {
+    virtual_modifiers LevelThree;
+    interpret Shift_L+Any { action = LatchMods(modifiers = Shift, clearLocks, latchToLock); };
+    interpret Shift_R+Any { action = LatchMods(modifiers = Shift, clearLocks, latchToLock); };
+    interpret Control_L+Any { action = LatchMods(modifiers = Control, clearLocks, latchToLock); };
+    interpret Control_R+Any { action = LatchMods(modifiers = Control, clearLocks, latchToLock); };
+    interpret Alt_L+Any { action = LatchMods(modifiers = modMapMods, clearLocks, latchToLock); };
+    interpret Alt_R+Any { action = LatchMods(modifiers = modMapMods, clearLocks, latchToLock); };
+    interpret ISO_Level3_Shift { virtualModifier = LevelThree; useModMapMods = level1; action = LatchMods(modifiers = LevelThree, clearLocks, latchToLock); };
+};

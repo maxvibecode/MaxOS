@@ -1,0 +1,85 @@
+--- a/programs/explorer/systray.c
++++ b/programs/explorer/systray.c
+@@ -269,11 +269,74 @@
+     SetTimer( icon->window, BALLOON_SHOW_TIMER, icon->info_timeout, NULL );
+ }
+ 
++/* MaxOS: append a command line argument, quoted the way CommandLineToArgvW expects it */
++static WCHAR *add_argument( WCHAR *p, const WCHAR *text )
++{
++    UINT slashes = 0;
++
++    *p++ = ' ';
++    *p++ = '"';
++    for (; *text; text++)
++    {
++        if (*text == '\\') slashes++;
++        else
++        {
++            if (*text == '"') for (slashes++; slashes; slashes--) *p++ = '\\';
++            slashes = 0;
++        }
++        *p++ = *text;
++    }
++    for (; slashes; slashes--) *p++ = '\\';
++    *p++ = '"';
++    *p = 0;
++    return p;
++}
++
++/* MaxOS: hand the message to the notifications of the desktop */
++static BOOL notify_desktop( struct icon *icon )
++{
++    static const WCHAR helper[] = L"\\\\?\\unix\\usr\\bin\\maxos-wine";
++    WCHAR program[MAX_PATH] = L"", flags[12], *line, *p;
++    STARTUPINFOW si = { .cb = sizeof(si) };
++    PROCESS_INFORMATION pi;
++    DWORD pid = 0, size = ARRAY_SIZE( program );
++    HANDLE process;
++    BOOL ret;
++
++    if (GetFileAttributesW( helper ) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    GetWindowThreadProcessId( icon->owner, &pid );
++    if ((process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid )))
++    {
++        if (!QueryFullProcessImageNameW( process, 0, program, &size )) program[0] = 0;
++        CloseHandle( process );
++    }
++    if (!(line = malloc( (2 * (ARRAY_SIZE( program ) + ARRAY_SIZE( icon->info_title ) + ARRAY_SIZE( icon->info_text )) + 100) * sizeof(WCHAR) )))
++        return FALSE;
++    wcscpy( line, L"maxos-wine note" );
++    swprintf( flags, ARRAY_SIZE( flags ), L"%u", icon->info_flags );
++    p = add_argument( line + wcslen( line ), program );
++    p = add_argument( p, flags );
++    p = add_argument( p, icon->info_title );
++    add_argument( p, icon->info_text );
++    if ((ret = CreateProcessW( helper, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi )))
++    {
++        CloseHandle( pi.hProcess );
++        CloseHandle( pi.hThread );
++    }
++    free( line );
++    return ret;
++}
++
+ static BOOL show_balloon( struct icon *icon )
+ {
+     if (!enable_taskbar && !show_systray) return FALSE;  /* systray has been hidden */
+     if (icon->display == ICON_DISPLAY_HIDDEN) return FALSE;  /* not displayed */
+     if (!icon->info_text[0]) return FALSE;  /* no balloon */
++    if (notify_desktop( icon ))
++    {
++        icon->info_text[0] = 0;
++        return FALSE;
++    }
+     balloon_icon = icon;
+     SetTimer( icon->window, BALLOON_CREATE_TIMER, BALLOON_CREATE_TIMEOUT, NULL );
+     return TRUE;
+@@ -333,6 +396,7 @@
+     ti.lpszText = icon->tiptext;
+ 
+     SendMessageW(icon->tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
++    SetWindowTextW( icon->window, icon->tiptext );  /* MaxOS: the taskbar shows it */
+ }
+ 
+ /* get the position of an icon in the stand-alone tray */

@@ -1,0 +1,315 @@
+import "fonts/Inter-Regular.otf";
+import "fonts/Inter-SemiBold.otf";
+
+export struct DriveItem { name: string, note: string }
+
+global Look {
+    out property <color> text: #eef1fb;
+    out property <color> dim: #a9b2cc;
+    out property <color> accent: #7aa2ff;
+    out property <color> on-accent: #0b1020;
+    out property <color> danger: #ff7a85;
+    out property <color> good: #6fe0a8;
+    out property <color> card: #ffffff12;
+    out property <color> card-hover: #ffffff1f;
+    out property <color> line: #ffffff1c;
+    out property <length> radius: 12px;
+}
+
+component Label inherits Text {
+    color: Look.text;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+component Button inherits FocusScope {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    callback clicked();
+    private property <color> tint: danger ? Look.danger : Look.accent;
+    height: 40px;
+    min-width: 96px;
+    preferred-width: label.preferred-width + 44px;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+        reject
+    }
+    Rectangle {
+        border-radius: 10px;
+        background: !root.enabled ? #ffffff0c : root.primary || root.danger ? (touch.has-hover ? root.tint.brighter(12%) : root.tint) : touch.has-hover ? Look.card-hover : Look.card;
+        border-width: root.primary || root.danger ? 0px : 1px;
+        border-color: Look.line;
+        animate background { duration: 110ms; }
+    }
+    if root.has-focus: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 13px; border-width: 2px; border-color: Look.accent.with-alpha(0.7); }
+    label := Label { text: root.text; font-weight: 600; horizontal-alignment: center; color: !root.enabled ? #ffffff55 : root.primary || root.danger ? Look.on-accent : Look.text; }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Row inherits FocusScope {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> note;
+    in property <bool> chosen;
+    in property <string> action;
+    callback clicked();
+    height: 66px;
+    accessible-role: button;
+    accessible-label: root.title + ", " + root.note;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+        reject
+    }
+    Rectangle {
+        border-radius: Look.radius;
+        background: root.chosen ? Look.accent.with-alpha(0.17) : touch.has-hover ? Look.card-hover : Look.card;
+        border-width: 1px;
+        border-color: root.chosen || root.has-focus ? Look.accent.with-alpha(0.75) : Look.line;
+        animate background, border-color { duration: 110ms; }
+    }
+    Image { x: 18px; width: 26px; height: 26px; source: root.icon; colorize: root.chosen ? Look.accent : Look.dim; }
+    VerticalLayout {
+        x: 60px;
+        width: parent.width - 60px - (root.action == "" ? 52px : 130px);
+        alignment: center;
+        spacing: 3px;
+        Label { text: root.title; font-weight: 600; font-size: 15px; overflow: elide; }
+        Label { text: root.note; color: Look.dim; font-size: 13px; overflow: elide; }
+    }
+    if root.action == "" : Rectangle {
+        x: parent.width - 40px;
+        width: 20px; height: 20px; border-radius: 10px; border-width: root.chosen ? 6px : 2px;
+        border-color: root.chosen ? Look.accent : #ffffff55;
+    }
+    if root.action != "" : Label { x: parent.width - self.width - 20px; text: root.action; color: Look.accent; font-weight: 600; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.clicked(); } }
+}
+
+export component App inherits Window {
+    title: "MaxOS USB Maker";
+    icon: @image-url("pictures/logo.png");
+    default-font-family: "Inter";
+    default-font-size: 14px;
+    background: #0a0d1c;
+    preferred-width: 760px;
+    preferred-height: 620px;
+    min-width: 640px;
+    min-height: 560px;
+
+    // choose, work, done, failed
+    in-out property <string> page: "choose";
+    in property <[DriveItem]> drives;
+    in-out property <int> chosen: -1;
+    in property <bool> can-download;
+    in property <bool> downloading: true;
+    in property <string> version;
+    in property <string> file-title;
+    in property <string> file-note;
+    in property <bool> source-ready;
+    in property <bool> hard-disks;
+    in property <bool> has-hard-disks;
+    in property <string> step;
+    in property <string> detail;
+    in property <float> part;
+    in property <string> message;
+    in property <string> advice;
+    in property <bool> windows;
+    in-out property <bool> asking;
+    callback use-download();
+    callback use-file();
+    callback begin();
+    callback stop();
+    callback again();
+    callback quit();
+    callback show-hard-disks(bool);
+    callback restart-computer();
+
+    Image { width: 100%; height: 100%; source: @image-url("pictures/background.png"); image-fit: cover; }
+
+    // --- Choosing
+    if root.page == "choose" : VerticalLayout {
+        padding: 34px;
+        padding-top: 28px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Image { source: @image-url("pictures/logo.png"); width: 52px; height: 52px; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                Label { text: "Make a MaxOS USB drive"; font-size: 24px; font-weight: 600; }
+                Label { text: "Start a computer from it to try MaxOS or install it."; color: Look.dim; }
+            }
+        }
+        Rectangle { height: 4px; }
+        Label { text: "1.  MaxOS"; font-weight: 600; color: Look.dim; font-size: 13px; }
+        if root.can-download : Row {
+            icon: @image-url("pictures/download.png");
+            title: root.version;
+            note: "Downloads the newest version and checks that it is complete";
+            chosen: root.downloading;
+            clicked => { root.use-download(); }
+        }
+        Row {
+            icon: @image-url("pictures/disc.png");
+            title: root.file-title;
+            note: root.file-note;
+            chosen: !root.downloading && root.source-ready;
+            action: root.can-download ? "" : "Browse";
+            clicked => { root.use-file(); }
+        }
+        Rectangle { height: 2px; }
+        HorizontalLayout {
+            Label { text: "2.  USB drive, 4 GB or larger"; font-weight: 600; color: Look.dim; font-size: 13px; }
+            if root.has-hard-disks : TouchArea {
+                horizontal-stretch: 0;
+                width: more.preferred-width;
+                mouse-cursor: pointer;
+                clicked => { root.show-hard-disks(!root.hard-disks); }
+                more := Label { text: root.hard-disks ? "Hide external hard disks" : "Show external hard disks too"; color: Look.accent; font-size: 13px; }
+            }
+        }
+        if root.drives.length == 0 : Rectangle {
+            vertical-stretch: 1;
+            min-height: 90px;
+            border-radius: Look.radius;
+            background: Look.card;
+            border-width: 1px;
+            border-color: Look.line;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                HorizontalLayout { alignment: center; Image { source: @image-url("pictures/usb.png"); width: 34px; height: 34px; colorize: Look.dim; } }
+                Label { text: "Plug in a USB drive"; font-weight: 600; horizontal-alignment: center; }
+                Label { text: "It appears here by itself."; color: Look.dim; horizontal-alignment: center; font-size: 13px; }
+            }
+        }
+        if root.drives.length > 0 : Flickable {
+            vertical-stretch: 1;
+            min-height: 90px;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for drive[i] in root.drives : Row {
+                    icon: @image-url("pictures/usb.png");
+                    title: drive.name;
+                    note: drive.note;
+                    chosen: root.chosen == i;
+                    clicked => { root.chosen = i; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            Image { source: @image-url("pictures/warning.png"); width: 20px; colorize: #ffcf70; image-fit: contain; visible: root.chosen >= 0; }
+            Label { text: root.chosen >= 0 ? "Everything on this USB drive will be deleted." : ""; horizontal-stretch: 1; color: #ffdf9e; }
+            Button { text: "Continue"; primary: true; enabled: root.chosen >= 0 && root.chosen < root.drives.length && (root.source-ready || (root.downloading && root.can-download)); clicked => { root.asking = true; } }
+        }
+    }
+
+    // --- Working
+    if root.page == "work" : VerticalLayout {
+        alignment: center;
+        padding: 80px;
+        spacing: 14px;
+        HorizontalLayout { alignment: center; Image { source: @image-url("pictures/logo.png"); width: 92px; height: 92px; } }
+        Rectangle { height: 8px; }
+        Label { text: root.step; font-size: 22px; font-weight: 600; horizontal-alignment: center; }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: #ffffff1a;
+            clip: true;
+            Rectangle { x: 0; width: parent.width * max(0, min(1, root.part)); height: 100%; border-radius: 4px; background: @linear-gradient(90deg, #6fb8ff, #a98bff); }
+        }
+        Label { text: root.detail; color: Look.dim; horizontal-alignment: center; }
+        Rectangle { height: 10px; }
+        HorizontalLayout { alignment: center; Button { text: "Stop"; clicked => { root.stop(); } } }
+    }
+
+    // --- Finished
+    if root.page == "done" : VerticalLayout {
+        padding: 44px;
+        spacing: 12px;
+        HorizontalLayout { alignment: center; Rectangle { width: 76px; height: 76px; border-radius: 38px; background: Look.good.with-alpha(0.17); Image { source: @image-url("pictures/check.png"); width: 38px; height: 38px; colorize: Look.good; } } }
+        Label { text: "Your USB drive is ready"; font-size: 24px; font-weight: 600; horizontal-alignment: center; }
+        Label { text: "Now start a computer from it:"; color: Look.dim; horizontal-alignment: center; }
+        Rectangle {
+            border-radius: Look.radius; background: Look.card; border-width: 1px; border-color: Look.line;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                for line[i] in [
+                    "Leave the USB drive in, or plug it into the other computer.",
+                    root.windows ? "In Windows, hold Shift and choose Restart. Then pick “Use a device” and the USB drive." : "Restart, and press the key for the start menu at once: F12, F8, F9, F11 or Esc, depending on the brand.",
+                    root.windows ? "On another computer: press F12, F8, F9, F11 or Esc right after switching it on." : "Pick the USB drive in the list. Secure Boot can stay on.",
+                    "MaxOS starts. Try it, or choose “Install MaxOS”."
+                ] : HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout { alignment: start; Rectangle { width: 24px; height: 24px; border-radius: 12px; background: Look.accent.with-alpha(0.22); Label { text: i + 1; font-size: 12px; font-weight: 600; color: Look.accent; horizontal-alignment: center; } } }
+                    Label { text: line; wrap: word-wrap; horizontal-stretch: 1; min-height: 24px; }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            Button { text: "Make another"; clicked => { root.again(); } }
+            Button { text: "Close"; primary: true; clicked => { root.quit(); } }
+        }
+    }
+
+    // --- Something went wrong
+    if root.page == "failed" : VerticalLayout {
+        alignment: center;
+        padding: 80px;
+        spacing: 14px;
+        HorizontalLayout { alignment: center; Rectangle { width: 76px; height: 76px; border-radius: 38px; background: #ffcf7026; Image { source: @image-url("pictures/warning.png"); width: 38px; height: 38px; colorize: #ffcf70; } } }
+        Label { text: root.message; font-size: 21px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+        Label { text: root.advice; color: Look.dim; horizontal-alignment: center; wrap: word-wrap; }
+        Rectangle { height: 8px; }
+        HorizontalLayout { alignment: center; spacing: 10px; Button { text: "Close"; clicked => { root.quit(); } } Button { text: "Try again"; primary: true; clicked => { root.again(); } } }
+    }
+
+    // --- The question before anything is deleted
+    if root.asking && root.chosen >= 0 && root.chosen < root.drives.length : Rectangle {
+        width: 100%; height: 100%;
+        background: #05060dcc;
+        TouchArea {}
+        Rectangle {
+            width: 460px;
+            height: ask.preferred-height;
+            border-radius: 16px;
+            background: #171b2e;
+            border-width: 1px;
+            border-color: Look.line;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000088;
+            ask := VerticalLayout {
+                padding: 26px;
+                spacing: 14px;
+                HorizontalLayout { spacing: 12px; Image { source: @image-url("pictures/warning.png"); width: 24px; height: 24px; colorize: Look.danger; } Label { text: "Erase this USB drive?"; font-size: 19px; font-weight: 600; horizontal-stretch: 1; } }
+                Label { text: root.drives[root.chosen].name; font-weight: 600; font-size: 16px; wrap: word-wrap; }
+                Label { text: root.drives[root.chosen].note; color: Look.dim; wrap: word-wrap; }
+                Label { text: "All files on it will be deleted. This can't be undone."; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    no := Button { text: "Cancel"; clicked => { root.asking = false; } }
+                    Button { text: "Erase and continue"; danger: true; clicked => { root.asking = false; root.begin(); } }
+                }
+            }
+        }
+        init => { no.focus(); }
+    }
+}

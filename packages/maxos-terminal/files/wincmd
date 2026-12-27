@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs Command Prompt commands and batch files on MaxOS.
+
+  wincmd -c LINE         one line, as typed at a Command Prompt
+  wincmd FILE [WORD...]  a .bat or .cmd file
+  NAME [WORD...]         through a link: the Windows command of that name
+"""
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxcmd import files, shell  # noqa: E402
+
+
+def text_of(words):
+    """Puts words together again so that they come apart the same way."""
+    return "".join(" " + ('"' + w + '"' if not w or any(s in w for s in ' \t"&|<>()') and '"' not in w else w) for w in words)
+
+
+def main():
+    from maxcmd import system
+    commands, tools = {**files.COMMANDS, "unknown": system.unknown}, {**files.TOOLS, **system.TOOLS}
+    name = os.path.basename(sys.argv[0]).lower()
+    words = sys.argv[1:]
+    one = shell.Shell(commands, tools, interactive=True)
+    before, folder = one.names.written(), os.getcwd() if os.path.isdir(".") else os.chdir("/") or "/"
+    try:
+        if name not in ("wincmd", "win"):
+            tool = commands.get(name) or tools.get(name)
+            code = tool(one, text_of(words)) if tool else system.unknown(one, name, text_of(words))
+        elif not words:
+            code = system.tool_help(one, "")
+        elif words[0] == "-c":
+            # A pasted block has several lines; brackets can span them
+            lines = " ".join(words[1:]).split("\n")
+            if len(lines) == 1:
+                code = one.execute(lines[0])
+            else:
+                rest = iter(lines)
+                for line in rest:
+                    if line.strip():
+                        one.parse_and_run(shell.Parser(one.percent(line), lambda: next(rest, None)))
+                code = one.errorlevel
+        elif words[0].lower().endswith((".bat", ".cmd")) and os.path.isfile(words[0]):
+            one.run_batch(os.path.abspath(words[0]), text_of(words[1:]))
+            code = one.last
+        else:
+            code = one.execute(text_of(words)[1:])
+    except shell.Exit as leave:
+        code = leave.args[0]
+    except (shell.Leave, shell.Goto):
+        code = one.last
+    except shell.Bad as problem:
+        code = shell.fail(f"{problem} was unexpected at this time.")
+    except KeyboardInterrupt:
+        shell.err("^C\n")
+        code = 130
+    except BrokenPipeError:
+        code = 1
+    state = os.environ.get("MAXSH_STATE")
+    if state:
+        shell.leave_state(one, state, before, folder)
+    code = code or 0
+    os._exit(code if 0 <= code <= 255 else 1)
+
+
+main()

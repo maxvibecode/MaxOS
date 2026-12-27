@@ -1,0 +1,24 @@
+{
+ "format": 1,
+ "name": "Classic bar",
+ "colors": {
+  "accent": "#5cc8ff",
+  "accent2": "#7aa2ff"
+ },
+ "wallpaper": {
+  "file": "aurora"
+ },
+ "corners": 4,
+ "taskbar": {
+  "align": "start",
+  "floating": false,
+  "labels": true,
+  "size": 44
+ },
+ "start": {
+  "layout": "list"
+ },
+ "titlebar": {
+  "height": 32
+ }
+}

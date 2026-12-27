@@ -1,0 +1,2 @@
+# "sudo ipconfig" and "sudo netstat -ano" work as well
+Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/maxos/winbin"

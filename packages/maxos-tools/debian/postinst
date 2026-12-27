@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = triggered ]; then
+	/usr/lib/maxos/boot-install || echo "The boot loader could not be updated." >&2
+	exit 0
+fi
+if [ "$1" = configure ]; then
+	# MaxOS writes its own boot menu entries
+	for script in 10_linux 20_linux_xen 30_os-prober 30_uefi-firmware 05_debian_theme; do
+		if [ -e "/etc/grub.d/$script" ] && ! dpkg-statoverride --list "/etc/grub.d/$script" >/dev/null; then
+			dpkg-statoverride --update --add root root 0644 "/etc/grub.d/$script"
+		fi
+	done
+	if [ -n "$2" ] && [ -e /boot/grub/grub.cfg ]; then update-grub || true; fi
+fi

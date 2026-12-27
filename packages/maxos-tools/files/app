@@ -1,0 +1,484 @@
+#!/usr/bin/python3 -S
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One command for every app, wherever it comes from.
+
+  app install NAME       also a file or a web address: .deb .AppImage .flatpakref .exe .msi
+  app remove NAME
+  app update             MaxOS and all apps;  app update NAME  for one of them
+  app search WORD
+  app list               what you have added;  app list --updates  what is new
+  app info NAME
+  app open NAME
+
+  --from debian|flathub|windows   takes the app from there
+  --yes                           doesn't ask
+
+Without --from, MaxOS looks in Debian first, then at Flathub, then for a Windows program.
+"""
+import json
+import os
+import shutil
+import sys
+import textwrap
+
+sys.path.insert(0, "/usr/lib/maxos")
+import maxos_apps as apps  # noqa: E402
+from maxos_apps import Problem, SOURCES, TITLES, size_text  # noqa: E402
+
+COLORS = sys.stdout.isatty()
+ASK = sys.stdin.isatty() and sys.stdout.isatty()
+as_json = quiet = yes = False
+ORIGIN = {"system": "Debian", "flatpak": "Flathub", "appimage": "an AppImage", "windows": "Windows"}
+
+
+def paint(text, code):
+    return f"\033[{code}m{text}\033[0m" if COLORS else text
+
+
+def strong(text):
+    return paint(text, "1")
+
+
+def dim(text):
+    return paint(text, "2")
+
+
+def say(text=""):
+    if not as_json and not quiet:
+        print(text, flush=True)
+
+
+def give(value):
+    print(json.dumps(value, ensure_ascii=False), flush=True)
+
+
+class Bar:
+    """Shows how far something is: a line that moves in a terminal, JSON for the App Store."""
+
+    def __init__(self):
+        self.last = ""
+
+    def __call__(self, part, text):
+        if as_json:
+            give({"part": round(part, 4), "text": text})
+        elif COLORS and not quiet:
+            width = 24
+            done = int(part * width * 8)
+            bar = "█" * (done // 8) + (" ▏▎▍▌▋▊▉"[done % 8] if done < width * 8 else "")
+            line = f"  \033[34m{bar.ljust(width)}\033[0m\033[2m▏\033[0m{part * 100:3.0f}%  {text}"
+            print("\r\033[2K" + line[:shutil.get_terminal_size().columns + 20], end="", flush=True)
+        elif not quiet and text.split(",")[0] != self.last.split(",")[0]:
+            print("  " + text, flush=True)
+        self.last = text
+
+    def end(self):
+        if COLORS and self.last and not as_json and not quiet:
+            print("\r\033[2K", end="", flush=True)
+        self.last = ""
+
+
+def question(text, default=True):
+    if yes or not ASK or as_json:
+        return True
+    answer = input(f"{text} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
+    return default if not answer else answer.startswith(("y", "j"))
+
+
+def pick(rows, title):
+    """Lets the person choose from a few apps."""
+    if len(rows) == 1:
+        return rows[0]
+    if not ASK or as_json or yes:
+        return None
+    say(title)
+    for i, app in enumerate(rows, 1):
+        say(f"  {strong(str(i))}  {app['name']}  {dim(app.get('version', ''))}  {ORIGIN[app['source']]}  {dim(shorten(app.get('summary', ''), 60))}")
+    answer = input("Which one? (Enter for none) ").strip()
+    return rows[int(answer) - 1] if answer.isdigit() and 0 < int(answer) <= len(rows) else None
+
+
+def shorten(text, width):
+    return text if len(text) <= width else text[:width - 1].rstrip() + "…"
+
+
+def install(names, only):
+    if not names:
+        raise Problem("Which app? For example:  app install gimp")
+    if len(names) > 1 and not any(os.path.exists(n) or "://" in n for n in names):
+        # "app install visual studio code" is one app, "app install gimp vlc" are two
+        joined = " ".join(names)
+        if joined.lower() in apps.KNOWN:
+            names = [joined]
+    for name in names:
+        install_one(name, only)
+
+
+def install_one(name, only):
+    bar = Bar()
+    others = []
+    if "://" in name:
+        app = apps.from_address(name, bar)
+    elif os.path.isfile(name) and ("/" in name or "." in name):
+        app = apps.from_file(name)
+    elif name.startswith(("/", "./", "../", "~")) or name.lower().endswith((".deb", ".appimage", ".flatpakref", ".exe", ".msi", ".rpm")):
+        raise Problem(f"There is no file {name}.")
+    else:
+        if (not only or only == "system") and not SOURCES["system"].ready():
+            SOURCES["system"].refresh(bar)
+            bar.end()
+        found, trouble = apps.find(name, only)
+        if found:
+            app, others = found[0], found[1:]
+            if name.lower() in apps.INSTEAD:
+                say(apps.INSTEAD[name.lower()] + f" {app['name']} does the same kind of work.")
+        else:
+            rows, more = apps.search(name, only, 5)
+            near = [r for part in rows.values() for r in part]
+            for text in dict.fromkeys(trouble + more):
+                say(dim(text))
+            if not near:
+                raise Problem(f"There is no app called {name}. Try another word:  app search WORD")
+            app = pick(near, f"No app is called exactly {name}. These are close:")
+            if not app:
+                if not ASK or yes:
+                    raise Problem(f"No app is called exactly {name}. These are close: " + ", ".join(dict.fromkeys(r["id"] for r in near[:6])))
+                say("Nothing was installed.")
+                return
+    source = SOURCES[app["source"]]
+    if app.get("installed") and not app.get("file"):
+        say(f"{strong(app['name'])} is already installed. {how_to_open(app, name)}")
+        if app["source"] == "system" and app["id"] == "7zip":  # part of MaxOS; whoever asks for it may know the Windows program
+            say(dim("  Files opens and makes such archives with the right mouse button. The program for Windows:  app install 7zip --from windows"))
+        if as_json:
+            give({"done": True, "app": app})
+        return
+    if app.get("sure") and app["source"] == "flatpak":
+        app = source.info(app["id"])
+        if app["installed"]:
+            say(f"{strong(app['name'])} is already installed.")
+            return
+    facts = " ".join(filter(None, [app.get("version", "").split("+")[0], "from", ORIGIN[app["source"]] if not app.get("file") else "the file " + os.path.basename(app["file"])]))
+    say(f"{strong(app['name'])} {facts}" + (f", {size_text(app['size'])} to download" if app.get("size") else ""))
+    if app.get("summary"):
+        say(dim("  " + shorten(app["summary"], 100)))
+    if app["source"] == "windows" and not app.get("file"):
+        say(dim("  A Windows program. It runs in the Windows layer of MaxOS."))
+    if not question("Install it?"):
+        return
+    try:
+        if app.get("file") and app["source"] == "system":
+            apps.as_admin(bar, "install-file", app["file"])
+        else:
+            source.install(app, bar)
+    finally:
+        bar.end()
+        if app.get("temporary") and os.path.exists(app["file"]):
+            os.unlink(app["file"])
+    if as_json:
+        give({"done": True, "app": {k: v for k, v in app.items() if k not in ("file", "description")}})
+    say(f"{paint('✓', '32')} {strong(app['name'])} is installed. {how_to_open(app, name)}")
+    newer = next((o for o in others if o["source"] == "flatpak"), None)
+    if newer and app["source"] == "system":
+        say(dim(f"  Flathub has it as well, often in a newer version:  app install {name} --from flathub"))
+
+
+def how_to_open(app, name):
+    if app["source"] == "system":
+        entries, programs = SOURCES["system"].way_in(app["id"])
+        if not entries:  # something for the terminal, or a part of other programs
+            commands = [os.path.basename(p) for p in programs]
+            return dim("It works in the terminal, with the command") + f" {commands[0]}" + (dim(f"  (others: {', '.join(commands[1:4])}{' ...' if len(commands) > 4 else ''})") if commands[1:] else "") if commands else ""
+    return f"{dim('Open it from the Start menu or with')} app open {app['id'].removeprefix('appimage-') if app.get('file') or ' ' in name else name}"
+
+
+def remove(names, only):
+    if not names:
+        raise Problem("Which app? app list  shows what you have added.")
+    for name in names:
+        found = [a for a in apps.installed(name) if not only or a["source"] == only]
+        if not found:
+            raise Problem(f"{name} is not installed.")
+        app = pick(found, f"There is more than one {name}:")
+        if not app:
+            raise Problem(f"There is more than one {name}: " + ", ".join(f"{a['id']} ({ORIGIN[a['source']]})" for a in found) + ". Name one of these ids.")
+        if not question(f"Remove {strong(app['name'])} ({ORIGIN[app['source']]})?"):
+            continue
+        bar = Bar()
+        try:
+            SOURCES[app["source"]].remove(app, bar)
+        finally:
+            bar.end()
+        if as_json:
+            give({"done": True, "app": app})
+        say(f"{paint('✓', '32')} {strong(app['name'])} is removed.")
+
+
+def updates():
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(source):
+        try:
+            return source.updates()
+        except Problem:
+            return []
+    with ThreadPoolExecutor(4) as pool:
+        return [u for part in pool.map(one, SOURCES.values()) for u in part]
+
+
+def show_updates(found):
+    if as_json:
+        return give(found)
+    for source in SOURCES:
+        rows = [u for u in found if u["source"] == source]
+        if rows:
+            say(strong(f"{TITLES[source]}  ") + dim(f"{len(rows)} update{'s' if len(rows) > 1 else ''}, {size_text(sum(u.get('size', 0) for u in rows))}"))
+            for u in rows:
+                say(f"  {shorten(u['name'], 46):<46}  {dim(u.get('version', ''))}" + (paint("  security", "33") if u.get("security") else ""))
+    if not found:
+        say("Everything is up to date.")
+
+
+def update(names, only, only_list):
+    bar = Bar()
+    if not only_list and (not only or only == "system"):
+        SOURCES["system"].look(bar)
+        bar.end()
+    found = [u for u in updates() if not only or u["source"] == only]
+    if names:
+        wanted = []
+        for name in names:
+            hit = [u for u in found if name == u["id"] or apps.plain(name) in (apps.plain(u["id"]), apps.plain(u["name"]), apps.plain(u["id"].split(".")[-1]))]
+            if not hit and not apps.installed(name):
+                raise Problem(f"{name} is not installed.")
+            if not hit:
+                say(f"{strong(name)} is up to date.")
+            wanted += hit
+        found = wanted
+        if not found:
+            return
+    show_updates(found)
+    if only_list or not found or not question("Install these updates?"):
+        return
+    trouble, later = [], False
+    for name, source in SOURCES.items():
+        rows = [u for u in found if u["source"] == name]
+        if not rows:
+            continue
+        try:
+            if name == "system" and not names:
+                source.prepare(bar)
+                later = True
+            else:
+                source.update(rows, bar)
+        except Problem as problem:
+            trouble.append(f"{TITLES[name]}: {problem}")
+        finally:
+            bar.end()
+    if as_json:
+        give({"done": not trouble, "trouble": trouble})
+    if trouble:
+        raise Problem("\n".join(trouble))
+    if later:
+        say(f"{paint('✓', '32')} MaxOS gets its updates ready in the background. The next restart puts them in place. See how far it is with:  maxos-update")
+    else:
+        say(f"{paint('✓', '32')} Everything is up to date.")
+
+
+def table(rows, summary=False):
+    width = max([len(r["name"]) for r in rows] + [10])
+    room = shutil.get_terminal_size().columns
+    for r in rows:
+        name = f"{shorten(r['name'], 34):<{min(width, 34)}}"
+        version = shorten(r.get("version", "").split("+")[0], 16)
+        line = f"  {strong(name)}  {version:<16}"
+        rest = r.get("summary", "") if summary else r["id"] if r["id"] != r["name"] else ""
+        say(line + "  " + dim(shorten(rest, max(20, room - min(width, 34) - 24))) + (paint("  installed", "32") if summary and r.get("installed") else ""))
+
+
+def search(words, only):
+    if not words:
+        raise Problem("What are you looking for? For example:  app search photo editor")
+    if as_json:
+        return give(apps.look(" ".join(words), only, give))
+    missing = []
+    if (not only or only == "system") and not SOURCES["system"].ready():
+        # A new MaxOS comes without the list of Debian's apps, because it would be out of date
+        bar = Bar()
+        try:
+            SOURCES["system"].refresh(bar)
+        except Problem as problem:
+            missing = [f"Debian's apps are not in this list. {problem}"]
+        bar.end()
+    found, trouble = apps.search(" ".join(words), only)
+    trouble = missing + trouble
+    for source, rows in found.items():
+        if rows:
+            say(strong(TITLES[source] if source != "system" else "Debian") + dim({"windows": "  Windows programs, for the Windows layer", "flatpak": "  the newest versions, kept apart from the system"}.get(source, "  small, and updated with MaxOS")))
+            for r in rows:
+                name = r["id"] if source == "system" else f"{r['name']}"
+                say(f"  {paint(shorten(name, 34), '1;36'):<{34 + (11 if COLORS else 0)}}  " + dim(shorten(r.get("summary", "") if source != "windows" else r["id"], max(20, shutil.get_terminal_size().columns - 40))) + (paint("  installed", "32") if r.get("installed") else ""))
+            say()
+    for text in trouble:
+        say(dim(text))
+    if any(found.values()):
+        say("Install one with  " + strong("app install NAME"))
+    else:
+        raise Problem("Nothing was found.")
+
+
+def show_list(only, everything):
+    rows = [a for s in SOURCES.values() if not only or s.source == only for a in s.list(everything)]
+    if as_json:
+        return give(rows)
+    for source in SOURCES:
+        part = sorted((r for r in rows if r["source"] == source), key=lambda r: r["name"].lower())
+        if part:
+            say(strong(TITLES[source] if source != "system" else "Debian") + dim(f"  {len(part)}"))
+            table(part)
+            say()
+    if not rows:
+        say("You have not added any apps yet. Look for one with  " + strong("app search WORD"))
+
+
+def info(names, only):
+    if not names:
+        raise Problem("Which app?")
+    name = " ".join(names)
+    have = apps.installed(name)
+    found, trouble = apps.find(name, only)
+    rows = found or have
+    if not rows:
+        raise Problem(trouble[0] if trouble else f"There is no app called {name}. Try:  app search {name}")
+    rows = [SOURCES["flatpak"].info(r["id"]) if r["source"] == "flatpak" and "description" not in r else r for r in rows]
+    if as_json:
+        return give(rows)
+    for app in rows:
+        say(f"{strong(app['name'])}  {app.get('version', '')}  {dim('from ' + ORIGIN[app['source']])}" + (paint("  installed", "32") if app.get("installed") or any(h["id"] == app["id"] for h in have) else ""))
+        if app.get("summary"):
+            say("  " + app["summary"])
+        for label, value in (("Id", app["id"]), ("By", app.get("developer")), ("Download", size_text(app["size"]) if app.get("size") else ""), ("On the disk", size_text(app["installed_size"]) if app.get("installed_size") else ""), ("License", app.get("license")), ("Website", app.get("homepage"))):
+            if value:
+                say(f"  {dim(label + ':'):<{14 + (8 if COLORS else 0)}} {value}")
+        text = app.get("description") or ""
+        if "<p>" in text or "<li>" in text:
+            import html
+            import re
+            text = re.sub(r"</(p|li|ul|ol)>", "\n", re.sub(r"<li>", "• ", re.sub(r"\s+", " ", text)))
+            text = "\n".join(filter(None, (s.strip() for s in html.unescape(re.sub(r"<[^>]+>", "", text)).split("\n"))))
+        if text:
+            say()
+            for part in text.strip().split("\n")[:12]:
+                say(textwrap.fill(part.strip(), min(100, shutil.get_terminal_size().columns - 4), initial_indent="  ", subsequent_indent="  "))
+        say()
+
+
+def about(names, only):
+    """For the App Store: an app in every source that has it, or what a file contains"""
+    if names and os.path.isfile(names[0]):
+        app = apps.from_file(names[0])
+        if app.get("flathub"):  # it only names an app of the catalog, and the catalog knows more about it
+            try:
+                return give(apps.about("flatpak", app["id"], give))
+            except Problem:
+                pass
+        have = apps.installed(app["id"]) if app["source"] == "system" else []
+        give([{**app, "installed": False, "before": have[0].get("version", "") if have else "", "size": os.path.getsize(names[0])}])
+    elif names:
+        if only == "system" and not SOURCES["system"].ready():
+            SOURCES["system"].refresh(lambda part, text: None)
+        give(apps.about(only or "flatpak", names[0], give))
+
+
+def open_app(names):
+    if not names:
+        raise Problem("Which app?")
+    name = " ".join(names)
+    if os.path.isfile(name) and name.lower().endswith(".appimage"):
+        path = os.path.abspath(name)
+        if not os.access(path, os.X_OK):
+            os.chmod(path, os.stat(path).st_mode | 0o100)
+        os.execv(path, [path])
+    if os.path.isfile(name) and name.lower().endswith((".exe", ".msi", ".lnk")):
+        os.execvp("maxos-wine", ["maxos-wine", "open", os.path.abspath(name)])
+    found = apps.installed(name)
+    if not found:
+        raise Problem(f"{name} is not installed. Get it with:  app install {name}")
+    SOURCES[found[0]["source"]].open(found[0])
+
+
+def main():
+    global as_json, quiet, yes
+    words, only, flags = [], None, set()
+    given = sys.argv[1:]
+    while given:
+        word = given.pop(0)
+        if word in ("--from", "--source") or word.startswith("--from="):
+            value = word.partition("=")[2] or (given.pop(0) if given else "")
+            only = apps.FROM.get(value.lower())
+            if not only:
+                raise Problem("--from takes  debian, flathub, appimage  or  windows .")
+        elif word in ("-y", "--yes"):
+            yes = True
+        elif word in ("-q", "--quiet"):
+            quiet = yes = True
+        elif word == "--json":
+            as_json = yes = True
+        elif word in ("--updates", "--all", "--list", "--quietly"):
+            flags.add(word)
+        elif word in ("-h", "--help"):
+            words = ["help"]
+            break
+        elif word.startswith("-"):
+            raise Problem(f"app does not know {word}. See:  app help")
+        else:
+            words.append(word)
+    how, names = (words[0].lower(), words[1:]) if words else ("help", [])
+    how = {"add": "install", "get": "install", "uninstall": "remove", "delete": "remove", "rm": "remove", "purge": "remove", "upgrade": "update", "find": "search", "ls": "list", "show": "info", "run": "open", "start": "open"}.get(how, how)
+    if how == "install":
+        install(names, only)
+    elif how == "remove":
+        remove(names, only)
+    elif how == "update" and "--quietly" in flags:
+        apps.update_quietly()
+    elif how == "update":
+        update(names, only, "--list" in flags)
+    elif how == "search":
+        search(names, only)
+    elif how == "list":
+        if "--updates" in flags:
+            show_updates([u for u in updates() if not only or u["source"] == only])
+        else:
+            show_list(only, "--all" in flags)
+    elif how == "info":
+        info(names, only)
+    elif how == "browse":
+        give(apps.browse(names[0] if names else "front"))
+    elif how == "about":
+        about(names, only)
+    elif how == "open":
+        open_app(names)
+    elif how == "refresh":
+        SOURCES["system"].refresh(Bar())
+    else:
+        print(__doc__.strip())
+        return 0 if how == "help" else 2
+    return 0
+
+
+try:
+    code = main()
+except Problem as problem:
+    if as_json:
+        give({"error": str(problem)})
+    print(str(problem) if not sys.stderr.isatty() else f"\033[31m{problem}\033[0m", file=sys.stderr)
+    code = 1
+except KeyboardInterrupt:
+    print()
+    code = 130
+except BrokenPipeError:
+    code = 0
+try:
+    sys.stdout.flush()
+except BrokenPipeError:  # app list | head
+    pass
+os._exit(code)

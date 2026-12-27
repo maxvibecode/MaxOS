@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Task Manager
+Comment=See what is running and stop it
+Icon=org.maxos.TaskManager
+Exec=maxos-taskmanager
+Categories=System;Monitor;
+Keywords=processes;cpu;memory;performance;kill;end task;taskmgr;
+Terminal=false

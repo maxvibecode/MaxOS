@@ -1,0 +1,10 @@
+[Unit]
+Description=Watches for new shortcuts of Windows programs
+
+[Path]
+PathChanged=%h/.local/share/maxos/windows/main/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs
+PathChanged=%h/.local/share/maxos/windows/main/drive_c/users/%u/AppData/Roaming/Microsoft/Windows/Start Menu/Programs
+PathExistsGlob=%h/Desktop/*.lnk
+
+[Install]
+WantedBy=default.target

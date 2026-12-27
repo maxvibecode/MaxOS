@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core><gap>0</gap><xwaylandPersistence>no</xwaylandPersistence></core>
+  <theme><name>MaxOS-Lite</name></theme>
+  <keyboard><numlock>on</numlock></keyboard>
+</labwc_config>

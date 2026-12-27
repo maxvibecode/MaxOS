@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. A page that shows what a browser gets from the devices of a computer. -->
+<!doctype html><title>Devices</title><body style="background:#222;color:#eee;font:20px sans-serif"><video id=v autoplay muted width=480></video><p id=c>camera: waiting</p><p id=m>microphone: waiting</p><p id=g>controller: none</p><p id=t>touch: none</p>
+<script>
+navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>{v.srcObject=s;const t=s.getVideoTracks()[0],a=s.getAudioTracks()[0];c.textContent='camera: '+t.label+' '+JSON.stringify(t.getSettings());m.textContent='microphone: '+a.label}).catch(e=>c.textContent='camera: '+e.name+' '+e.message)
+let presses=0,down=false
+setInterval(()=>{for(const p of navigator.getGamepads())if(p){if(p.buttons[0].pressed&&!down)presses++;down=p.buttons[0].pressed;g.textContent='controller: '+p.id+', A pressed '+presses+' times, stick '+p.axes[0].toFixed(2)}},50)
+addEventListener('touchstart',e=>t.textContent='touch: '+e.touches[0].clientX.toFixed()+','+e.touches[0].clientY.toFixed())
+</script>

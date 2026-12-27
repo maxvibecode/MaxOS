@@ -1,0 +1,227 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What MaxOS Settings does with administrator rights. Started through pkexec, which
+asks for a password where the policy says so (org.maxos.admin.policy)."""
+import os
+import pty
+import pwd
+import re
+import select
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_system import CONFIG, STATE, fail, ok, people, read, run, set_value, show, write
+
+caller = int(os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or 0)
+
+
+def person(name):
+    found = next((p for p in people() if p.pw_name == name), None)
+    return found or fail("There is no such user.")
+
+
+def admins():
+    return [n for n in run("getent", "group", "sudo", check=False).strip().rpartition(":")[2].split(",") if n]
+
+
+def secret():
+    return sys.stdin.readline().rstrip("\n")
+
+
+def set_password(name, password):
+    if "\n" in password or not password:
+        fail("The password can't be empty.")
+    run("chpasswd", input=f"{name}:{password}\n")
+    run("maxos-sharing", "password", name, input=password + "\n", check=False)
+
+
+def user_name(name, full):
+    full = re.sub(r"[:,=\n\x00-\x1f]", " ", full).strip()
+    run("usermod", "--comment", full, person(name).pw_name)
+
+
+def user_picture(name, path):
+    target = f"{STATE}/faces/{person(name).pw_name}"
+    if not path:
+        if os.path.exists(target):
+            os.remove(target)
+        return
+    # Read it with the rights of the person who asks, so nobody can publish a file that is not theirs
+    os.seteuid(caller)
+    try:
+        with open(path, "rb") as f:
+            data = f.read(8 << 20)
+    except OSError:
+        fail("The picture can't be read.")
+    finally:
+        os.seteuid(0)
+    if not data.startswith((b"\x89PNG", b"\xff\xd8", b"RIFF", b"GIF8")):
+        fail("This file is not a picture.")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target + ".new", "wb") as f:
+        f.write(data)
+    os.chmod(target + ".new", 0o644)
+    os.rename(target + ".new", target)
+
+
+def own_password(name):
+    """Changes the caller's own password with the ordinary passwd program, which
+    checks the old one and also re-locks saved passwords with the new one."""
+    p = person(name)
+    if caller not in (0, p.pw_uid):
+        fail("You can only change your own password here.")
+    old, new = secret(), secret()
+    if not new:
+        fail("The password can't be empty.")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.initgroups(p.pw_name, p.pw_gid)
+        os.setgid(p.pw_gid)
+        os.setuid(p.pw_uid)
+        os.environ["LC_ALL"] = "C"
+        os.execv("/usr/bin/passwd", ["passwd"])
+    answers, heard, end = [old, new, new], "", time.monotonic() + 30
+    while time.monotonic() < end:
+        if not select.select([fd], [], [], 1)[0]:
+            continue
+        try:
+            piece = os.read(fd, 1024).decode(errors="replace")
+        except OSError:
+            break
+        heard += piece
+        if answers and re.search(r"password: ?$", heard):
+            if len(answers) == 2 and re.search("(?i)failure|incorrect", heard):
+                break
+            os.write(fd, (answers.pop(0) + "\n").encode())
+            heard = ""
+        elif re.search(r"(?i)password: ?$", heard):  # it did not like the new one and asks again
+            os.close(fd)
+            fd = -1
+            break
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if code:
+        text = heard.lower()
+        if len(answers) >= 2 or "authentication" in text or "incorrect" in text:
+            fail("The old password is not right.")
+        lines = [line.strip() for line in heard.splitlines() if line.strip() and "password:" not in line.lower()]
+        fail("That password is too simple. " + (lines[-1] if lines else ""))
+    run("maxos-sharing", "password", p.pw_name, input=new + "\n", check=False)
+
+
+def user_add(name, full, kind):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name):
+        fail("A user name has small letters, digits, - and _, and starts with a letter.")
+    if ok("getent", "passwd", name):
+        fail("This user name is taken.")
+    password = secret()
+    if not password:
+        fail("The password can't be empty.")
+    groups = [g for g in ("audio", "video", "plugdev", "netdev", "input", "lpadmin", "scanner", "bluetooth", *(["sudo"] if kind == "admin" else [])) if ok("getent", "group", g)]
+    run("useradd", "--create-home", "--shell", "/bin/bash", "--groups", ",".join(groups), name)
+    user_name(name, full)
+    set_password(name, password)
+
+
+def user_remove(name, files):
+    p = person(name)
+    if p.pw_uid == caller:
+        fail("You can't remove the account you are using.")
+    if admins() == [name]:
+        fail("This is the only administrator.")
+    if name in run("loginctl", "list-users", "--no-legend", check=False).split():
+        run("loginctl", "terminate-user", name, check=False)
+        time.sleep(1)
+    run("userdel", *(["--remove"] if files == "delete" else []), name, check=False)
+    if ok("getent", "passwd", name):
+        fail("The account is still in use. Sign that person out first.")
+    if settings_user() == name:
+        autologin("")
+    run("maxos-sharing", "forget", name, check=False)
+    face = f"{STATE}/faces/{name}"
+    if os.path.exists(face):
+        os.remove(face)
+
+
+def user_admin(name, yes):
+    person(name)
+    if yes != "yes" and admins() == [name]:
+        fail("At least one person has to be an administrator.")
+    run("gpasswd", "--add" if yes == "yes" else "--delete", name, "sudo")
+
+
+def settings_user():
+    return next((line.split("=", 1)[1] for line in read(CONFIG + "/session.conf").splitlines() if line.startswith("AutologinUser=")), "")
+
+
+def autologin(name):
+    if name:
+        person(name)
+    set_value(CONFIG + "/session.conf", "AutologinUser", name, "Session")
+
+
+def locale(*codes):
+    known = {line.split()[0]: line.strip() for line in read("/usr/share/i18n/SUPPORTED").splitlines() if line.strip()}
+    text = read("/etc/locale.gen")
+    for code in codes:
+        entry = known.get(code) or next((v for k, v in known.items() if k.startswith(code.split(".")[0]) and v.endswith("UTF-8")), None)
+        if not entry:
+            fail(f"MaxOS does not know the language {code}.")
+        if not re.search(rf"(?m)^{re.escape(entry)}$", text):
+            text = re.sub(rf"(?m)^# *{re.escape(entry)} *$", entry, text) if re.search(rf"(?m)^# *{re.escape(entry)} *$", text) else text + entry + "\n"
+    write("/etc/locale.gen", text)
+    run("locale-gen")
+    set_value("/etc/default/locale", "LANG", codes[0])
+
+
+def keyboard(layout, variant=""):
+    if not re.fullmatch(r"[a-z,]{2,40}", layout) or not re.fullmatch(r"[\w,-]*", variant):
+        fail("MaxOS does not know this keyboard.")
+    for key, value in (("XKBLAYOUT", layout), ("XKBVARIANT", variant)):
+        text = re.sub(rf"(?m)^{key}=.*\n", "", read("/etc/default/keyboard"))
+        write("/etc/default/keyboard", text + f'{key}="{value}"\n')
+
+
+def cleanup(*names):
+    if "packages" in names:
+        run("apt-get", "clean")
+    if "unused" in names:
+        run("apt-get", "autoremove", "--purge", "-y", "-q", env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
+    if "messages" in names:
+        run("journalctl", "--rotate", "--vacuum-time=2weeks")
+
+
+def tool(name, *words):
+    sys.exit(subprocess.run([f"/usr/bin/{name}", *words]).returncode)
+
+
+COMMANDS = {
+    "user-name": (user_name, 2), "user-picture": (user_picture, 2), "own-password": (own_password, 1),
+    "user-password": (lambda name: set_password(person(name).pw_name, secret()), 1), "user-add": (user_add, 3), "user-remove": (user_remove, 2),
+    "user-admin": (user_admin, 2), "autologin": (autologin, 1), "locale": (locale, None), "keyboard": (keyboard, None),
+    "refresh": (lambda: tool("maxos-update", "refresh"), 0), "update": (lambda: tool("maxos-update", "now"), 0), "update-again": (lambda: tool("maxos-update", "again"), 0), "update-undo": (lambda: tool("maxos-update", "undo"), 0),
+    "update-set": (lambda name, value: tool("maxos-update", "set", name, value), 2),
+    "restore-create": (lambda title: tool("maxos-restore", "create", "--", title), 1), "restore-to": (lambda i: tool("maxos-restore", "to", "--", i), 1),
+    "restore-delete": (lambda i: tool("maxos-restore", "delete", "--", i), 1), "firewall": (lambda *w: tool("maxos-firewall", *w), None),
+    "sharing": (lambda *w: tool("maxos-sharing", *w), None), "remote-terminal": (lambda how: tool("maxos-sharing", "terminal", how), 1),
+    "cleanup": (cleanup, None),
+}
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
+        fail("Unknown command.", 2)
+    if os.geteuid():
+        fail("This needs administrator rights.", 126)
+    function, count = COMMANDS[sys.argv[1]]
+    if count is not None and len(sys.argv) - 2 != count:
+        fail("Wrong number of values.", 2)
+    function(*sys.argv[2:])

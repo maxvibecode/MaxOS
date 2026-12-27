@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Open or save a file
+Exec=/usr/libexec/xdg-desktop-portal-lxqt
+Icon=org.maxos.Files
+NoDisplay=true

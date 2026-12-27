@@ -1,0 +1,3 @@
+# Without a graphics driver the desktop draws to the picture the firmware set up. The
+# person at the screen may use it, as with a graphics card.
+SUBSYSTEM=="graphics", KERNEL=="fb0", ATTR{name}=="EFI VGA|VESA VGA", TAG+="uaccess"

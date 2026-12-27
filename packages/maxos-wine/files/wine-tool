@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# regedit, notepad, msiexec and the others, started by their name: they work on the Windows folder
+# of MaxOS like every other Windows program, unless the caller names another one with WINEPREFIX.
+name=${0##*/}
+if [ -z "$WINEPREFIX" ] && [ -x /usr/bin/maxos-wine ]; then
+	exec /usr/bin/maxos-wine tool "$name" "$@"
+fi
+exec "${0%/*}/wine" "$name" "$@"

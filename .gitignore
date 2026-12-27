@@ -1,0 +1,6 @@
+/out/
+/.wsl/
+/.vscode/
+__pycache__/
+*.pyc
+/tools/usb-maker/target/

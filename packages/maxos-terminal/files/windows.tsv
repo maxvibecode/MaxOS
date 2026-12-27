@@ -1,0 +1,357 @@
+# What the terminal knows about the names of commands. Tab-separated: name, kind, text
+#   win   only Windows has it: runs MaxOS's own version
+#   both  the same idea on both: the Linux version, or the Windows one with Windows words (/s, %NAME%, C:\)
+#   diff  means something else on Linux: the Linux version. "win NAME" runs the Windows one
+#   posh  a short name that only PowerShell has
+#   open  a Windows program with a window; "maxos-open --run" knows its replacement
+#   no    can't work here. Text: the reason | command = what it does | ...
+#         A name with + is for the part of a command that can't work: "sc+" explains "sc delete"
+# Read by the terminal (maxsh.c) and by the Command Prompt (maxcmd/system.py).
+bcdedit	no	MaxOS starts with its own boot menu, not with the Windows Boot Manager. | sudo nano /etc/default/grub = changes how MaxOS starts; run  sudo update-grub  afterwards | maxos-restore list = shows the versions of MaxOS you can go back to
+bootrec	no	There is no Windows start-up to repair. MaxOS keeps earlier versions in its boot menu. | sudo update-grub = writes the boot menu again
+bootcfg	no	MaxOS starts with its own boot menu, not with the Windows Boot Manager. | sudo update-grub = writes the boot menu again
+bitsadmin	no	The Windows download service does not exist here. | curl -LO ADDRESS = downloads a file | wget -c ADDRESS = downloads and continues where it stopped
+cipher	no	EFS encryption belongs to Windows' NTFS and its accounts. MaxOS encrypts whole drives instead. | lsblk -f = shows which drives are encrypted (crypto_LUKS) | gnome-disks = encrypts another drive
+cleanmgr	open	cleanmgr
+compact	no	Compression per file belongs to Windows' NTFS. MaxOS compresses its whole drive already. | sudo btrfs filesystem usage / = shows how the space is used
+convert	no	Changing FAT to NTFS in place needs Windows. | gnome-disks = formats a drive (this erases it)
+date+	no	The date is set for the whole computer and comes from the internet. | sudo timedatectl set-time '2027-01-31 12:00' = sets it by hand | maxos-settings time = opens the page in Settings
+defrag	no	There is nothing to defragment: MaxOS's file system spreads files so that this isn't needed, and it would wear out an SSD. | sudo fstrim -av = tells SSDs which blocks are free (MaxOS does it every week)
+diskpart	no	Diskpart talks to Windows' own disk service. | gnome-disks = shows and changes drives with a window | lsblk = lists drives | sudo parted -l = lists partitions
+dism	no	There is no Windows image to service. | sudo apt install --reinstall NAME = puts back one part of MaxOS | sfc /scannow = checks the files of MaxOS | maxos-restore list = shows the versions you can go back to
+eventcreate	no	Windows' event log does not exist here. | logger "TEXT" = writes a line to MaxOS's log | journalctl -n 20 = shows the newest lines
+eventvwr	open	eventvwr
+fltmc	no	Filter drivers are a part of the Windows kernel. | lsmod = lists the drivers in use
+format	no	Formatting erases a drive, so MaxOS only does it where it shows you the exact drive first. | gnome-disks = formats a drive | lsblk -f = lists drives and what is on them
+fsutil	no	Fsutil works on Windows' file system drivers. | df -h = free space | stat FILE = facts about a file | fallocate -l 1G FILE = makes a file of a size
+gpedit.msc	no	Group Policy manages Windows computers. On MaxOS each setting is in Settings or in a file under /etc. | maxos-settings = opens Settings
+gpresult	no	Group Policy manages Windows computers and does not exist here.
+gpupdate	no	Group Policy manages Windows computers and does not exist here. MaxOS settings apply at once.
+hyper-v	no	Hyper-V is a part of Windows. MaxOS has its own virtual machines. | maxos-windows = sets up a Windows virtual machine
+icacls+	no	Windows' lists of permissions don't exist here: a file has an owner, a group and everyone else. | chmod u+rw FILE = lets you read and write | setfacl -m u:NAME:rw FILE = gives one person rights | sudo chown NAME FILE = changes the owner
+label	no	A drive's name is changed where you can see the drive. | gnome-disks = Edit Filesystem renames a drive
+lusrmgr.msc	open	lusrmgr.msc
+manage-bde	no	BitLocker is made by Windows. MaxOS opens BitLocker drives in Files with their password or recovery key, but can't create or change them. | lsblk -f = shows locked drives | gnome-disks = unlocks a drive
+mbr2gpt	no	This Windows tool rewrites the disk that Windows starts from. | sudo gdisk /dev/DISK = converts a partition table; make a backup first
+mstsc	open	mstsc
+nbtstat	no	Looking up NetBIOS names is off, because it is old and unsafe. | avahi-browse -at = shows computers and devices nearby
+net accounts	no	Rules for passwords are set in a file. | sudo nano /etc/security/pwquality.conf = changes them
+net file	no	Files that others have opened are listed by the sharing service. | sudo smbstatus = shows them
+net group	no	Domain groups need a Windows domain. | groups = shows your groups
+net session	no	Connections to this computer are listed by the sharing service. | sudo smbstatus = shows them
+net share+	no	That part of net share has no counterpart here. | maxos-sharing = shows and changes what others in the network can use | maxos-settings sharing = opens Sharing in Settings
+net user	no	Accounts are changed in Settings, or with these commands. | maxos-settings accounts = opens Accounts in Settings | sudo adduser NAME = makes an account | sudo passwd NAME = sets a password | sudo deluser NAME = removes an account
+netsh+	no	Netsh changes Windows' network drivers. | nmtui = changes connections in the terminal | nmcli device = shows them | maxos-firewall status = shows the firewall
+ocsetup	no	Windows' optional features don't exist here. | app search WORD = finds programs
+optionalfeatures	no	Windows' optional features don't exist here. | app search WORD = finds programs
+pnputil	no	Windows drivers can't run on MaxOS: drivers are part of the kernel. | maxos-drivers = shows the devices and their drivers | lspci -k = the same in detail
+powercfg+	no	That part of powercfg changes Windows' power plans. | powerprofilesctl = shows and changes the power mode | maxos-settings power = opens Power in Settings
+reagentc	no	There is no Windows recovery partition. MaxOS keeps earlier versions in its boot menu. | maxos-restore list = shows them
+regini	no	The registry only exists for Windows programs. | regedit = opens the registry of your Windows programs
+repair-bde	no	Repairing BitLocker drives needs Windows. | sudo dislocker = reads a damaged BitLocker drive with its key
+route+	no	Routes are changed with Linux's own command. | sudo ip route add 10.0.0.0/8 via 192.168.1.1 = adds a route | ip route = shows them
+sc+	no	That part of sc changes Windows' service database. | systemctl status NAME = shows a service | sudo systemctl enable NAME = starts it with MaxOS
+secpol.msc	no	Windows' security policies don't exist here. | maxos-settings security = opens Privacy and security in Settings
+slmgr	no	MaxOS needs no license or activation.
+slmgr.vbs	no	MaxOS needs no license or activation.
+subst	no	Drive letters are not needed here. A link does the same. | ln -s /long/path/to/folder ~/Name = makes a short way to a folder
+sysprep	no	Sysprep prepares Windows for copying.
+systemreset	no	Resetting is part of Settings. | maxos-settings restore = opens Restore points in Settings
+time+	no	The clock is set for the whole computer and comes from the internet. | sudo timedatectl set-time '2027-01-31 12:00' = sets it by hand | maxos-settings time = opens the page in Settings
+tpmtool	no	This tool reads the TPM through Windows. | systemd-analyze has-tpm2 = shows if there is one
+vssadmin	no	Shadow copies belong to Windows. MaxOS has restore points. | maxos-restore list = shows them | maxos-restore create NAME = makes one
+wbadmin	no	Windows Backup does not exist here. | maxos-restore create NAME = keeps the system as it is now | rsync -a ~/Documents /media/DRIVE/ = copies a folder to another drive
+winrm	no	Windows Remote Management does not exist here. | ssh NAME@COMPUTER = opens a terminal on another computer
+winsat	no	Windows' speed rating does not exist here. | maxos-taskmanager = shows how busy the computer is
+wmic+	no	That part of WMI describes Windows itself. | wmic os, cpu, bios, logicaldisk, diskdrive, process, nic, service, useraccount = work here | inxi -Fz = facts about this computer
+wsl+	no	MaxOS is Linux already, so there is nothing to install or manage. Type Linux commands right here. | distrobox create --image ubuntu = other distributions in a box
+wuauclt	no	Windows Update does not exist here. | app update = updates MaxOS and all apps
+usoclient	no	Windows Update does not exist here. | app update = updates MaxOS and all apps
+certutil+	no	That part of certutil works on Windows' certificate store. | certutil -hashfile FILE SHA256 = works here | openssl x509 -in FILE -text = shows a certificate
+certmgr.msc	no	Windows' certificate store does not exist here. | sudo cp FILE.crt /usr/local/share/ca-certificates/ = trusts a certificate; run  sudo update-ca-certificates  afterwards
+certlm.msc	no	Windows' certificate store does not exist here. | sudo cp FILE.crt /usr/local/share/ca-certificates/ = trusts a certificate; run  sudo update-ca-certificates  afterwards
+chkdsk	no	A drive can't be repaired while it is in use. | gnome-disks = checks and repairs a drive (Check Filesystem) | sudo btrfs scrub start / = checks all files of MaxOS while it runs
+chkntfs	no	Drives are checked by MaxOS itself when it starts. | sudo ntfsfix /dev/PARTITION = repairs small faults of an NTFS drive
+djoin	no	Joining a Windows domain is possible with other tools. | sudo realm join DOMAIN = joins a domain (install realmd and sssd first)
+netdom	no	Joining a Windows domain is possible with other tools. | sudo realm join DOMAIN = joins a domain (install realmd and sssd first)
+klist	no	Windows' own tickets don't exist here. | klist = works after  app install krb5-user
+nltest	no	This tool asks a Windows domain controller.
+dcdiag	no	This tool checks a Windows domain controller.
+dsquery	no	This tool searches a Windows domain. | ldapsearch = does the same after  app install ldap-utils
+wdsutil	no	This tool belongs to Windows Server.
+iisreset	no	IIS is a part of Windows. | app install nginx = installs a web server
+iexplore	open	https://
+enable-bitlocker	no	BitLocker is made by Windows. MaxOS encrypts drives with LUKS. | lsblk -f = shows which drives are encrypted | gnome-disks = encrypts another drive
+get-bitlockervolume	no	BitLocker is made by Windows. MaxOS encrypts drives with LUKS. | lsblk -f = shows which drives are encrypted
+get-windowsupdate	no	Windows Update does not exist here. | app update = updates MaxOS and all apps
+get-windowsupdatelog	no	Windows Update does not exist here. | app update = updates MaxOS and all apps
+get-windowsoptionalfeature	no	Windows' optional features don't exist here. | app search WORD = finds programs
+enable-windowsoptionalfeature	no	Windows' optional features don't exist here. | app install NAME = installs a program
+get-windowsfeature	no	Windows Server's roles don't exist here. | app search WORD = finds programs
+install-windowsfeature	no	Windows Server's roles don't exist here. | app install NAME = installs a program
+get-aduser	no	This asks a Windows domain. | ldapsearch = does the same after  app install ldap-utils
+get-adcomputer	no	This asks a Windows domain. | ldapsearch = does the same after  app install ldap-utils
+get-gpo	no	Group Policy manages Windows computers and does not exist here.
+get-mpcomputerstatus	no	Microsoft Defender is a part of Windows. | maxos-settings security = shows how MaxOS is protected | app install clamav = a scanner for files
+start-mpscan	no	Microsoft Defender is a part of Windows. | app install clamav = a scanner for files; then  clamscan -r FOLDER
+set-mppreference	no	Microsoft Defender is a part of Windows. | app install clamav = a scanner for files
+get-vm	no	Hyper-V is a part of Windows. MaxOS has its own virtual machines. | maxos-windows = sets up a Windows virtual machine
+new-vm	no	Hyper-V is a part of Windows. MaxOS has its own virtual machines. | maxos-windows = sets up a Windows virtual machine
+set-acl	no	Windows' lists of permissions don't exist here. | chmod u+rw FILE = lets you read and write | setfacl -m u:NAME:rw FILE = gives one person rights
+get-windowsdriver	no	Windows drivers can't run on MaxOS: drivers are part of the kernel. | maxos-drivers = shows the devices and their drivers
+yum	no	That is for Fedora and Red Hat. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+dnf	no	That is for Fedora and Red Hat. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+pacman	no	That is for Arch Linux. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+yay	no	That is for Arch Linux. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+zypper	no	That is for openSUSE. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+snap	no	MaxOS uses Flatpak instead of Snap, because it starts faster and has the same apps. | app install NAME = installs | flatpak search NAME = searches Flathub
+brew	no	That is for macOS. On MaxOS one command handles apps from every source. | app install NAME = installs | app update = updates everything
+rpm	no	MaxOS uses .deb packages. | app install FILE.deb = installs a package | dpkg -l = lists packages
+open	no	On MaxOS this command has another name. | start FILE = opens a file with its app | xdg-open FILE = the same
+pbcopy	no	That is for macOS. | COMMAND | clip = copies what a command prints | wl-copy = the same
+pbpaste	no	That is for macOS. | Get-Clipboard = prints the clipboard | wl-paste = the same
+appwiz.cpl	open	appwiz.cpl
+calc	open	calc
+charmap	open	charmap
+control	open	control
+desk.cpl	open	desk.cpl
+devmgmt.msc	open	devmgmt.msc
+diskmgmt.msc	open	diskmgmt.msc
+dxdiag	open	dxdiag
+explorer	open	explorer
+firewall.cpl	open	firewall.cpl
+magnify	open	magnify
+main.cpl	open	main.cpl
+mmsys.cpl	open	mmsys.cpl
+msconfig	open	msconfig
+msinfo32	open	msinfo32
+mspaint	open	mspaint
+narrator	open	narrator
+ncpa.cpl	open	ncpa.cpl
+notepad	open	notepad
+osk	open	osk
+perfmon	open	perfmon
+powercfg.cpl	open	powercfg.cpl
+psr	open	psr
+regedit	open	regedit
+regedt32	open	regedit
+resmon	open	resmon
+rstrui	open	rstrui
+services.msc	open	services.msc
+snippingtool	open	snippingtool
+sndvol	open	sndvol
+sysdm.cpl	open	sysdm.cpl
+taskmgr	open	taskmgr
+taskschd.msc	open	taskschd.msc
+timedate.cpl	open	timedate.cpl
+winver	open	winver
+wordpad	open	wordpad
+write	open	write
+wt	open	wt
+ac	posh	
+arp	both	
+assoc	win	Shows which kind of file an ending stands for
+attrib	win	Shows or changes the marks of files (R read-only, H hidden)
+cacls	win	Shows who may use a file
+call	win	Runs a batch file or a part of one
+cd	both	
+certutil	both	Checksums and Base64
+chcp	win	Shows the code page (always UTF-8)
+chdir	win	Shows or changes the current folder
+choco	win	Installs apps, through  app
+choice	win	Asks for one of several keys
+clc	posh	
+cli	posh	
+clip	win	Copies text to the clipboard
+clp	posh	
+cls	win	Clears the screen
+clv	posh	
+cmd	win	Runs a line for the Command Prompt
+cnsn	posh	
+color	win	Changes the colors of the terminal
+comp	win	Compares two files byte by byte
+compare	posh	
+copy	win	Copies files
+cpi	posh	
+cpp	posh	
+cvpa	posh	
+date	both	
+dbp	posh	
+del	win	Deletes files
+dir	both	Shows the files in a folder
+dnsn	posh	
+doskey	win	Shows the history of commands
+driverquery	win	Lists the drivers in use
+ebp	posh	
+echo	both	
+endlocal	win	Ends SETLOCAL in a batch file
+epal	posh	
+epcsv	posh	
+epsn	posh	
+erase	win	Deletes files
+etsn	posh	
+exit	both	
+expand	diff	Unpacks a .cab file
+exsn	posh	
+fc	diff	Compares two files
+fhx	posh	
+find	diff	Finds text in files
+findstr	win	Finds text in files, with patterns
+fl	posh	
+foreach	posh	
+forfiles	win	Runs a command for each file
+ft	posh	
+ftype	win	Shows which app opens a kind of file
+fw	posh	
+gal	posh	
+gbp	posh	
+gc	posh	
+gcb	posh	
+gci	posh	
+gcm	posh	
+gcs	posh	
+gdr	posh	
+gerr	posh	
+getmac	win	Shows the addresses of the network cards
+ghy	posh	
+gi	posh	
+gin	posh	
+gjb	posh	
+gl	posh	
+gm	posh	
+gmo	posh	
+goto	win	Jumps to a label in a batch file
+gp	posh	
+gps	posh	
+gpv	posh	
+group	posh	
+gsn	posh	
+gsv	posh	
+gtz	posh	
+gu	posh	
+gv	posh	
+help	diff	Lists the Command Prompt commands
+hostname	both	
+icacls	win	Shows who may use a file
+icm	posh	
+iex	posh	
+ihy	posh	
+ii	posh	
+ipal	posh	
+ipconfig	win	Shows the network addresses
+ipcsv	posh	
+ipmo	posh	
+irm	posh	
+iwr	posh	
+logoff	win	Signs out
+md	win	Makes a folder
+measure	posh	
+mi	posh	
+mkdir	both	
+mklink	win	Makes a link
+mode	win	Shows the size of the terminal
+more	both	
+move	win	Moves files
+mp	posh	
+msg	win	Shows a message
+msiexec	win	Installs an .msi package
+nal	posh	
+ndr	posh	
+net	both	Accounts, services, shares and network drives
+netsh	win	Shows network, Wi-Fi and firewall settings
+netstat	both	Shows network connections
+ni	posh	
+nmo	posh	
+nslookup	both	
+nsn	posh	
+nv	posh	
+ogv	posh	
+oh	posh	
+openfiles	win	Lists open files
+path	win	Shows or sets the folders for programs
+pathping	win	Shows the way to another computer
+pause	win	Waits for a key
+ping	both	
+popd	both	
+powercfg	win	Shows power settings and the battery
+powershell	win	Runs PowerShell
+print	both	Prints a file
+prompt	win	Changes the prompt of batch files
+pushd	both	
+pwsh	both	
+qprocess	win	Lists running programs
+query	win	Shows who is signed in
+quser	win	Shows who is signed in
+rbp	posh	
+rcjb	posh	
+rcsn	posh	
+rd	win	Removes a folder
+rdr	posh	
+reg	win	Reads and writes the registry of Windows programs
+regsvr32	win	Registers a DLL for Windows programs
+rem	win	A remark
+ren	win	Renames files
+rename	both	Renames files
+replace	diff	Replaces files by newer ones
+ri	posh	
+rjb	posh	
+rmdir	both	
+rmo	posh	
+rni	posh	
+rnp	posh	
+robocopy	win	Copies folders, only what has changed
+route	both	
+rp	posh	
+rsn	posh	
+runas	win	Runs a program as administrator
+rundll32	win	Runs a function of a Windows DLL
+rv	posh	
+rvpa	posh	
+sajb	posh	
+sal	posh	
+saps	posh	
+sasv	posh	
+sbp	posh	
+sc	win	Shows, starts and stops services
+scb	posh	
+schtasks	win	Runs programs at set times
+select	posh	
+set	diff	Shows or sets variables
+setlocal	win	Keeps changes of variables inside a batch file
+setx	win	Sets a variable for good
+sfc	win	Checks the files of MaxOS
+shcm	posh	
+shift	win	Moves the words of a batch file
+shutdown	both	
+si	posh	
+sl	posh	
+sls	posh	
+sort	diff	Sorts lines, without telling a from A
+sp	posh	
+spjb	posh	
+spps	posh	
+spsv	posh	
+start	win	Opens a file, folder, address or program
+sv	posh	
+systeminfo	win	Shows facts about this computer
+takeown	win	Takes over a file
+taskkill	win	Ends programs
+tasklist	win	Lists running programs
+time	diff	Shows the time
+timeout	diff	Waits a number of seconds
+title	win	Changes the title of the terminal
+tracert	win	Shows the way to another computer
+tree	both	Shows folders as a tree
+tskill	win	Ends a program
+type	diff	Shows a text file
+tzutil	win	Shows the time zone
+ver	win	Shows the version of MaxOS
+verify	win	Does nothing: MaxOS always checks
+vol	win	Shows the name of a drive
+wevtutil	win	Shows the log
+where	win	Finds a program
+whoami	both	
+winget	win	Installs apps, through  app
+wmic	win	Shows facts about this computer
+wsl	win	Runs a Linux command
+xcopy	win	Copies folders

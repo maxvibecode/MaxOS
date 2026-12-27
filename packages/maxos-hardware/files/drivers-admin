@@ -1,0 +1,298 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The part of maxos-drivers that needs administrator rights: installs drivers that MaxOS
+can't bring along, and signs them so that Secure Boot can stay on.
+
+    drivers-admin install nvidia-current|nvidia-580|broadcom
+    drivers-admin remove  nvidia|broadcom
+    drivers-admin flatpak                      fits NVIDIA's driver to the apps from Flathub
+    drivers-admin try     nvidia-current|nvidia-580      whether it could be installed today (for tests)
+    drivers-admin fits                         whether a driver can be built without a newer kernel
+
+maxos-update runs this inside a copy of the system, too (MAXOS_COPY).
+"""
+import glob
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, "/usr/lib/maxos")
+from maxos_apt import LOG, follow, refresh, update
+from maxos_system import STATE, fail, ok, progress, read, run, show, write
+
+SOURCES = "/etc/apt/sources.list.d/maxos-nvidia.sources"
+PINS = "/etc/apt/preferences.d/maxos-nvidia"
+KEY = "/var/lib/dkms/mok.pub"
+CODE = STATE + "/secure-boot-code"
+COPY = bool(os.environ.get("MAXOS_COPY"))  # nothing here may touch the running system then
+HOST = "developer.download.nvidia.com"
+# By source, because new versions of the driver come with new parts
+NVIDIA = "src:nvidia-* nvidia-* libnvidia-* libcuda1 libnvcuvid1 libegl-nvidia0 libgles-nvidia* libglx-nvidia0 firmware-nvidia-gsp"
+PARTS = ["nvidia-kernel-support", "nvidia-driver-libs", "libnvidia-encode1", "libnvcuvid1", "nvidia-smi", "nvidia-modprobe"]
+# The version in Debian 13 doesn't build for this kernel. This newer one does; the address never changes.
+BROADCOM = ("https://snapshot.debian.org/file/d590819dec30c56c09b156103c4c53f54f4e92a5", "54566e3902dcaab235fb096cf61c3736d46572994a6027762e14d37a9d0ebc99")
+# The last driver for older cards, file by file with its checksum: apt no longer trusts the key of the
+# archive that has it. MaxOS renews the list with its own updates (tools/upstream.py).
+LEGACY = "/usr/share/maxos/nvidia-580.list"
+# What builds a driver for the kernel, again after every kernel update
+TOOLS = ["dkms", "linux-headers-amd64"]
+WAITING = "/var/lib/maxos/updates/state.json"
+
+
+def kernels():
+    """The installed kernels, the newest at the end"""
+    return sorted((os.path.basename(k) for k in glob.glob("/usr/lib/modules/*") if os.path.exists(k + "/kernel")), key=lambda v: [int(n) for n in re.findall(r"\d+", v)])
+
+
+def installed(name):
+    return run("dpkg-query", "-W", "-f", "${Status}", name, check=False).endswith(" installed")
+
+
+def headers():
+    """What a driver is built with, for the newest kernel that is there: "there", "now" when it can be
+    installed, or "newer" when Debian only has it for a newer kernel, which would come with it."""
+    kernel = (kernels() or [""])[-1]
+    if installed(f"linux-headers-{kernel}") and installed("linux-headers-amd64"):
+        return "there"  # the second one makes sure that the next kernel brings its own
+    offered = re.search(r"(?m)^Depends:.*?\blinux-headers-(\d\S*)", run("apt-cache", "show", "--no-all-versions", "linux-headers-amd64", check=False))
+    return "now" if offered and offered[1] == kernel else "newer"
+
+
+def tools():
+    """A kernel that did not work here must not come back because of a driver."""
+    fit = headers()
+    if fit == "there":
+        return ["dkms"]
+    if fit == "newer":
+        try:
+            rules = json.loads(read(WAITING) or "{}").get("skip") or {}
+        except ValueError:
+            rules = {}
+        if any(rules.get(f"src:{name}", {}).get("until", "") >= time.strftime("%Y-%m-%d") for name in ("linux", "linux-signed-amd64")):
+            fail("The driver needs a newer version of Linux, which did not work on this computer. MaxOS tries that version again later, and then the driver as well.")
+        return [*TOOLS, "linux-image-amd64"]  # by name, or apt might rather remove it than renew it
+    return TOOLS
+
+
+def nvidia_archive():
+    """Adds NVIDIA's archive for the driver, and for nothing else in it."""
+    write(SOURCES, f"# NVIDIA's own graphics driver, added by MaxOS (maxos-drivers)\nTypes: deb\nURIs: https://{HOST}/compute/cuda/repos/debian13/x86_64\nSuites: /\nSigned-By: /usr/share/keyrings/nvidia-debian13.asc\n")
+    write(PINS, f"Explanation: Only the graphics driver comes from NVIDIA's archive\nPackage: {NVIDIA}\nPin: origin {HOST}\nPin-Priority: 900\n\n"
+                f"Package: *\nPin: origin {HOST}\nPin-Priority: -1\n")
+
+
+def forget_nvidia():
+    there = [path for path in (SOURCES, PINS) if os.path.exists(path)]
+    for path in there:
+        os.remove(path)
+    if there:
+        update()
+
+
+def load(address, path, checksum, size=0, tell=lambda _: None):
+    """Loads a file, and goes on where it stopped when the line breaks. It counts only with the right checksum."""
+    for attempt in range(6):
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        try:
+            with urllib.request.urlopen(urllib.request.Request(address, headers={"Range": f"bytes={have}-"} if have else {}), timeout=60) as source:
+                with open(path, "ab" if source.status == 206 else "wb") as target:
+                    while block := source.read(1 << 18):
+                        target.write(block)
+                        tell(target.tell())
+            if os.path.getsize(path) >= size:
+                break
+        except urllib.error.HTTPError as error:
+            if error.code in (403, 404, 410):
+                fail("This version of the driver is no longer offered. One of the next updates of MaxOS brings the right one.")
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(2 ** attempt)
+    else:
+        fail("The internet can't be reached. Check the connection and try again.")
+    with open(path, "rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != checksum:
+            fail("The downloaded driver is damaged. Nothing was changed.")
+
+
+def legacy_list():
+    """Where the files of the 580 driver are, and [(checksum, size, name)]"""
+    lines = [line.split() for line in read(LEGACY).splitlines() if line.strip() and not line.startswith("#")]
+    return lines[0][0], [(checksum, int(size), name) for checksum, size, name in lines[1:]]
+
+
+def legacy_files(folder, start, end):
+    base, files = legacy_list()
+    whole, before = sum(size for _, size, _ in files), 0
+    for checksum, size, name in files:
+        load(base + name, f"{folder}/{name}", checksum, size, lambda have, before=before: progress(start + (end - start) * min(1, (before + have) / whole), "Downloading"))
+        before += size
+    return [f"{folder}/{name}" for _, _, name in files]
+
+
+def loses(names):
+    """Parts of MaxOS that would have to go for these packages"""
+    parts = set((read("/usr/share/maxos/base-packages") + " " + read("/usr/share/maxos/system-packages")).split())
+    code, said = follow(["--simulate", "install", *names], lambda *_: None)
+    return [] if code else [n for n in re.findall(r"(?m)^Remv (\S+)", said) if n in parts]
+
+
+def install_packages(names, start, title):
+    if lost := loses(names):
+        return f"The driver doesn't fit this version of MaxOS: {', '.join(lost[:3])} would have to go. Nothing was changed. One of the next updates of MaxOS brings one that fits."
+
+    def tell(kind, part, what):
+        if kind == "dlstatus":
+            progress(start + (0.6 - start) * part, "Downloading")
+        elif "dkms" in what:
+            progress(0.6 + 0.35 * part, "Building the driver for this computer. This takes a few minutes.")
+        else:
+            progress(0.6 + 0.35 * part, title)
+    code, said = follow(["install", *names], tell)
+    if code:
+        errors = [line.removeprefix("E: ") for line in said.splitlines() if line.startswith("E: ") and not line.endswith("additional context:")]
+        if COPY:  # the log in there goes away with the copy
+            print("\n".join(said.splitlines()[-60:]), file=sys.stderr)
+        if re.search("resolv|connect|Temporary failure|timed out|unreachable", " ".join(errors)):
+            return "The internet can't be reached. Check the connection and try again."
+        return errors[-1] if errors else "The driver could not be installed. The details are in " + LOG
+    return ""
+
+
+def built(module):
+    """Whether the module exists for the newest kernel."""
+    there = kernels()
+    return bool(there) and ok("modinfo", "-k", there[-1], module)
+
+
+def secure_boot():
+    return "SecureBoot enabled" in run("mokutil", "--sb-state", check=False)
+
+
+def sign():
+    """With Secure Boot the firmware must learn the key that signed the driver. Only the person
+    at the screen can allow that, at the next start, with a code that is used once."""
+    if not secure_boot() or not os.path.exists(KEY) or "already enrolled" in run("mokutil", "--test-key", KEY, check=False):
+        return None
+    code = "".join(secrets.choice("123456789") for _ in range(8))
+    words = run("mokutil", f"--generate-hash={code}", quiet=True)
+    with tempfile.NamedTemporaryFile("w", dir="/run", prefix="maxos-key") as f:
+        f.write(words)
+        f.flush()
+        result = subprocess.run(["mokutil", "--import", KEY, "--hash-file", f.name], capture_output=True, text=True, check=False)
+    if result.returncode:
+        fail("The driver is installed, but Secure Boot can't be told about it: " + (result.stderr or result.stdout).strip())
+    write(CODE, code + "\n", 0o640)
+    run("chgrp", "sudo", CODE, check=False)
+    return code
+
+
+def flatpak_part():
+    """Games in Flatpaks need the matching half of the driver."""
+    version = run("dpkg-query", "-W", "-f", "${Version}", "nvidia-driver-libs", check=False).split("-")[0]
+    if version and run("flatpak", "list", "--app", "--columns=application", check=False).strip():
+        progress(0.97, "Fitting the driver to installed apps")
+        run("flatpak", "install", "--system", "--noninteractive", "-y", "flathub", "org.freedesktop.Platform.GL.nvidia-" + version.replace(".", "-"), check=False)
+
+
+def attempt(what):
+    """Whether it could be installed today. NVIDIA changes its archives without a word, and the daily tests find that out here."""
+    if what == "nvidia-580":
+        base, files = legacy_list()
+        for _, size, name in files:
+            with urllib.request.urlopen(urllib.request.Request(base + name, method="HEAD"), timeout=60) as answer:
+                if int(answer.headers["Content-Length"]) != size:
+                    fail(f"{name} has changed")
+        show({"version": files[0][2].split("_")[1], "files": len(files)})
+        return
+    there = os.path.exists(SOURCES)
+    nvidia_archive()
+    try:
+        code, said = update()
+        if not code:
+            code, said = follow(["--simulate", "install", "nvidia-kernel-open-dkms", *PARTS, *TOOLS], lambda *_: None)
+    finally:
+        if not there:
+            forget_nvidia()
+    version = re.search(r"(?m)^Inst nvidia-driver-libs (?:\[\S+\] )?\((\S+)", said)
+    if code or not version:
+        fail("\n".join(said.splitlines()[-12:]))
+    show({"version": version[1]})
+
+
+def install(what):
+    if what == "nvidia-current":
+        nvidia_archive()
+        refresh(0.12)
+        problem = install_packages(["nvidia-kernel-open-dkms", *PARTS, *tools()], 0.12, "Installing NVIDIA's driver")
+        module = "nvidia"
+    else:
+        refresh(0.06)
+        with tempfile.TemporaryDirectory(prefix="maxos-driver-", dir="/var/tmp") as folder:
+            os.chmod(folder, 0o755)
+            if what == "nvidia-580":
+                files, module = legacy_files(folder, 0.06, 0.5), "nvidia"
+            else:
+                files, module = [folder + "/broadcom-sta-dkms.deb"], "wl"
+                load(BROADCOM[0], files[0], BROADCOM[1])
+            problem = install_packages([*files, *tools()], 0.5, "Installing NVIDIA's driver" if module == "nvidia" else "Installing Broadcom's driver")
+        if what == "nvidia-580" and not problem:  # what only the driver needs goes away with it
+            run("apt-mark", "auto", *[n for n in (name.split("_")[0] for _, _, name in legacy_list()[1]) if n not in PARTS and n != "nvidia-kernel-dkms"], check=False)
+    if not problem and not built(module):
+        problem = "The driver could not be built for this version of MaxOS. The built-in driver stays in use. The details are in " + LOG
+    if problem:
+        # Leave nothing half done: a driver that isn't there must not switch off the built-in one
+        progress(0.95, "Going back to the built-in driver")
+        take_away(what)
+        fail(problem)
+    if module == "nvidia" and not COPY:  # otherwise maxos-update does it after the restart
+        flatpak_part()
+    code = None if COPY else sign()
+    if module == "wl" and not code and not COPY:
+        for name in ("b43", "b43legacy", "brcmsmac", "bcma", "ssb"):
+            ok("modprobe", "-r", name)
+        ok("modprobe", "wl")
+    show({"done": True, "restart": module == "nvidia" or bool(code), "code": code})
+
+
+def take_away(what):
+    names = ["nvidia-kernel-open-dkms", "nvidia-kernel-dkms", "firmware-nvidia-gsp", *PARTS] if what.startswith("nvidia") else ["broadcom-sta-dkms"]
+    known = [line.split(" ") for line in run("dpkg-query", "-W", "-f", "${Package} ${Version} ${db:Status-Status}\n").splitlines()]
+    # Everything of one driver has the same version. apt alone would keep what some program only suggests.
+    version = next((v for n, v, _ in known if n == "nvidia-driver-libs" and v), "none")
+    there = [n for n, v, status in known if status != "not-installed" and (n in names or what.startswith("nvidia") and v == version)]
+    if there:
+        code, said = follow(["purge", "--auto-remove", *there], lambda kind, part, name: progress(part * 0.9, "Removing the driver"))
+        if code:
+            fail(next((line for line in reversed(said.splitlines()) if line.startswith("E: ")), "The driver could not be removed. The details are in " + LOG).removeprefix("E: "))
+    if what.startswith("nvidia"):
+        forget_nvidia()
+    if read(CODE) and not COPY:
+        ok("mokutil", "--revoke-import")
+        os.remove(CODE)
+
+
+def remove(what):
+    take_away(what)
+    show({"done": True, "restart": True, "code": None})
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        fail("maxos-drivers does this by itself. Use:  maxos-drivers install")
+    if sys.argv[1:] == ["fits"]:
+        sys.exit(show({"fits": headers() != "newer"}))
+    if sys.argv[1:] == ["flatpak"]:
+        sys.exit(flatpak_part())
+    if len(sys.argv) != 3 or (sys.argv[1], sys.argv[2]) not in {("install", "nvidia-current"), ("install", "nvidia-580"), ("install", "broadcom"), ("remove", "nvidia"), ("remove", "broadcom"), ("try", "nvidia-current"), ("try", "nvidia-580")}:
+        fail("Unknown action.", 2)
+    {"install": install, "remove": remove, "try": attempt}[sys.argv[1]](sys.argv[2])

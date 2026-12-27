@@ -1,0 +1,17 @@
+# MaxOS's own packages, built from packages/ in this repository.
+maxos-release
+maxos-base
+maxos-live
+maxos-wm
+maxos-session
+maxos-artwork
+maxos-desktop
+maxos-portal
+maxos-apps
+maxos-tools
+maxos-hardware
+maxos-powershell
+maxos-wine
+maxos-wineapps
+maxos-terminal
+maxos-installer

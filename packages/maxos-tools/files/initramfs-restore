@@ -1,0 +1,73 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Exchanges the system before anything runs from it. The boot menu asks for it:
+#   maxos.update=ID        a prepared update becomes the system
+#   maxos.undo=POINT,ID    the update ID did not reach the desktop, so the system before it comes back
+#   maxos.restore=ID       back to a restore point that somebody chose
+case ${1:-} in prereqs) exit 0 ;; esac
+what='' which=''
+for word in $(cat /proc/cmdline); do
+	case $word in maxos.update=* | maxos.undo=* | maxos.restore=*) word=${word#maxos.} what=${word%%=*} which=${word#*=} ;; esac
+done
+[ -n "$what" ] || exit 0
+
+top=/maxos-top
+mkdir -p "$top"
+mount -t btrfs -o subvolid=5 "$ROOT" "$top" || exit 0
+tell() { if [ -x /bin/plymouth ] && plymouth --ping; then plymouth display-message --text="maxos:$1"; fi; }
+
+# Runs update-switch inside a system, which sees the whole disk at /run/top
+inside() { # SYSTEM ARGUMENTS...
+	system=$1
+	shift
+	[ -e "$system/usr/lib/maxos/update-switch" ] || return 2
+	mount -t tmpfs tmpfs "$system/run" || return 2
+	mkdir "$system/run/top"
+	mount -o bind "$top" "$system/run/top"
+	mount -o bind /proc "$system/proc"
+	mount -o bind /dev "$system/dev"
+	chroot "$system" /usr/bin/python3 /usr/lib/maxos/update-switch "$@"
+	result=$?
+	# The system may have another name by now
+	for place in "$system" "$top/@" "$top/@points/"* "$top/@failed"; do
+		for mounted in dev proc run/top run; do umount "$place/$mounted" 2>/dev/null; done
+	done
+	return $result
+}
+
+case $what in
+update)
+	tell update
+	if ! inside "$top/@next" put "$which"; then
+		# Nothing was changed, but this is already the kernel of the update. The boot menu
+		# goes back by itself.
+		sync
+		umount "$top"
+		reboot -f
+	fi
+	;;
+undo)
+	tell restore
+	point=$top/@points/${which%%,*} id=${which#*,}
+	if ! inside "$point" undo "${which%%,*}" "$id" && grep -q "\"$id\"" "$top/@/var/lib/maxos/update/this" && [ -d "$point" ]; then
+		mv "$top/@" "$top/@failed"
+		mv "$point" "$top/@"
+		sync
+	fi
+	;;
+restore)
+	if [ -d "$top/@points/$which" ]; then
+		tell restore
+		now=$(date -u +%Y%m%d-%H%M%S)
+		if ! inside "$top/@points/$which" back "$which" "$now"; then
+			if [ -d "$top/@new" ]; then btrfs subvolume delete "$top/@new" >/dev/null; fi
+			if btrfs subvolume snapshot "$top/@points/$which" "$top/@new" >/dev/null; then
+				if [ -d "$top/@" ]; then mv "$top/@" "$top/@points/$now"; fi
+				mv "$top/@new" "$top/@"
+				sync
+			fi
+		fi
+	fi
+	;;
+esac
+umount "$top"

@@ -1,0 +1,15 @@
+[Unit]
+Description=MaxOS taskbar, Start menu and desktop
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+StartLimitIntervalSec=60
+StartLimitBurst=6
+
+[Service]
+ExecStart=/usr/bin/maxos-shell
+Restart=on-failure
+RestartSec=300ms
+# Programs it starts live in their own scopes and outlive a restart
+KillMode=process
+Slice=session.slice
+OOMScoreAdjust=-200

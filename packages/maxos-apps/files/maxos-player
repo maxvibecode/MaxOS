@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Plays videos and music.
+set -- --player-operation-mode=pseudo-gui -- "$@"
+# Without a graphics card, let the processor scale the picture the quick way
+if [ "$(cat /run/maxos/profile 2>/dev/null)" = lite ]; then set -- --profile=sw-fast --vo=wlshm "$@"; fi
+exec mpv "$@"

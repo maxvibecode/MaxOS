@@ -1,0 +1,28 @@
+// Everyday things an administrator who sits at the computer can do without typing
+// the password again: updates, and apps by name, which only come from the signed archive.
+// Accounts, the firewall, going back, removing apps and .deb files still ask for it.
+polkit.addRule(function(action, subject) {
+	if (!subject.local || !subject.active)
+		return polkit.Result.NOT_HANDLED;
+	var easy = ["org.maxos.admin.refresh", "org.maxos.admin.update", "org.maxos.admin.update-again", "org.maxos.admin.restore-create", "org.maxos.admin.cleanup",
+		"org.maxos.app.install", "org.maxos.app.update", "org.maxos.app.refresh"];
+	if (subject.isInGroup("sudo") && easy.indexOf(action.id) >= 0)
+		return polkit.Result.YES;
+	// "Switch user" only brings up the sign-in screen
+	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "maxos-switch.service" && action.lookup("verb") == "start")
+		return polkit.Result.YES;
+	// Whoever travels sets the clock to where they are. This only changes how the time is shown.
+	if (action.id == "org.freedesktop.timedate1.set-timezone")
+		return polkit.Result.YES;
+	// People change their own name and picture freely
+	if (action.id == "org.maxos.admin.user-name" || action.id == "org.maxos.admin.user-picture") {
+		var line = String(action.lookup("command_line"));
+		if (line.indexOf("/usr/lib/maxos/admin " + action.id.substring(16) + " " + subject.user + " ") === 0)
+			return polkit.Result.YES;
+	}
+	// maxos-sharing checks the person's own password itself before it shares a folder, and to share less needs none
+	if (action.id == "org.maxos.admin.sharing" && subject.isInGroup("sudo")
+			&& /^\/usr\/lib\/maxos\/admin sharing (add |remove |folders off$)/.test(String(action.lookup("command_line"))))
+		return polkit.Result.YES;
+	return polkit.Result.NOT_HANDLED;
+});

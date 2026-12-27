@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The MaxOS terminal: one prompt for Bash, PowerShell and Command Prompt.
+#   maxsh                 the prompt
+#   maxsh FILE [WORDS]    runs a .sh, .ps1, .bat or .cmd file
+#   maxsh -c LINE         runs a line in whichever of the three languages it is written
+#   maxsh -p LINE         runs a PowerShell line
+#   maxsh -w LINE         runs a Command Prompt line
+. /etc/profile.d/maxos-terminal.sh
+export PATH
+case ${SHELL-} in */maxsh | "") export SHELL=/bin/bash ;; esac
+case ${1-} in
+	"")
+		[ -t 0 ] && exec bash --rcfile /usr/share/maxos/shell/maxsh.bash -i
+		exec bash
+		;;
+	-l | -i | --login) exec bash --rcfile /usr/share/maxos/shell/maxsh.bash -i ;;
+	-h | --help) sed -n '3,8s/^# \?//p' "$0"; exit 0 ;;
+	-p) exec pwsh -NoLogo -Command "${2-}" ;;
+	-w) exec /usr/lib/maxos/wincmd -c "${2-}" ;;
+	-c)
+		line=${2-} kind=B text=
+		shopt -s extglob
+		if enable -f /usr/lib/maxos/maxsh.so __route 2> /dev/null; then __route "$line" kind text; else text=$line; fi
+		case $kind in
+			P) exec pwsh -NoLogo -Command "$text" ;;
+			W) exec /usr/lib/maxos/wincmd -c "$text" ;;
+			M)
+				__win() {
+					local state code
+					state=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/maxsh.XXXXXX") || return 1
+					MAXSH_STATE=$state /usr/lib/maxos/wincmd -c "$1"
+					code=$?
+					[ -s "$state" ] && . "$state"
+					command rm -f "$state"
+					return $code
+				}
+				eval "$text"
+				;;
+			*) shift 2; exec bash -c "$text" maxsh "$@" ;;
+		esac
+		;;
+	*)
+		file=$1
+		if [ ! -e "$file" ] && [[ $file == [A-Za-z]:[\\/]* || $file == *\\* ]]; then file=$(/usr/lib/maxos/maxos_paths.py "$file"); fi
+		if [ ! -r "$file" ]; then echo "maxsh: there is no file $1" >&2; exit 127; fi
+		shift
+		case ${file,,} in
+			*.ps1) exec pwsh -NoLogo -File "$file" "$@" ;;
+			*.bat | *.cmd) exec /usr/lib/maxos/wincmd "$file" "$@" ;;
+		esac
+		case $file in */*) ;; *) file=./$file ;; esac
+		if [ -x "$file" ]; then exec "$file" "$@"; fi
+		read -r first < "$file"
+		if [[ $first == '#!'* ]]; then
+			read -ra program <<< "${first#\#!}"
+			exec "${program[@]}" "$file" "$@"
+		fi
+		exec bash "$file" "$@"
+		;;
+esac

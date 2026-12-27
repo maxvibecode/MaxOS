@@ -1,0 +1,12 @@
+[Unit]
+Description=Finish going back to an earlier state
+ConditionKernelCommandLine=maxos.restore
+RequiresMountsFor=/boot
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/maxos-restore finish
+
+[Install]
+WantedBy=multi-user.target

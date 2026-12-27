@@ -1,0 +1,82 @@
+--- a/include/wlr/render/swapchain.h
++++ b/include/wlr/render/swapchain.h
+@@ -2,6 +2,7 @@
+ #define WLR_RENDER_SWAPCHAIN_H
+ 
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <wayland-server-core.h>
+ #include <wlr/render/drm_format_set.h>
+ 
+@@ -10,6 +11,7 @@
+ struct wlr_swapchain_slot {
+ 	struct wlr_buffer *buffer;
+ 	bool acquired; // waiting for release
++	int64_t used_msec; // MaxOS: when it was last drawn to (CLOCK_MONOTONIC)
+ 
+ 	struct {
+ 		struct wl_listener release;
+@@ -41,6 +43,12 @@
+  */
+ struct wlr_buffer *wlr_swapchain_acquire(struct wlr_swapchain *swapchain);
+ /**
++ * MaxOS: frees buffers that nobody has used since that time. The one on the
++ * screen and one spare stay, so that a small change can be drawn into a buffer
++ * with known contents. Returns true if some may be freed later.
++ */
++bool wlr_swapchain_trim(struct wlr_swapchain *swapchain, int64_t before_msec);
++/**
+  * Returns true if this buffer has been created by this swapchain, and false
+  * otherwise.
+  */
+--- a/render/swapchain.c
++++ b/render/swapchain.c
+@@ -1,5 +1,6 @@
+ #include <assert.h>
+ #include <stdlib.h>
++#include <time.h>
+ #include <wlr/util/log.h>
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+@@ -73,6 +74,10 @@
+ 
+ 	slot->acquired = true;
+ 
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	slot->used_msec = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++
+ 	slot->release.notify = slot_handle_release;
+ 	wl_signal_add(&slot->buffer->events.release, &slot->release);
+ 
+@@ -110,6 +115,30 @@
+ 	return slot_acquire(swapchain, free_slot);
+ }
+ 
++bool wlr_swapchain_trim(struct wlr_swapchain *swapchain, int64_t before_msec) {
++	struct wlr_swapchain_slot *spare = NULL;
++	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
++		if (slot->buffer != NULL && !slot->acquired
++				&& (spare == NULL || slot->used_msec > spare->used_msec)) {
++			spare = slot;
++		}
++	}
++	int left = 0;
++	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
++		if (slot->buffer == NULL || slot == spare) {
++			continue;
++		}
++		if (slot->acquired || slot->used_msec > before_msec) {
++			left++;
++		} else {
++			slot_reset(slot);
++		}
++	}
++	return left > 1;
++}
++
+ bool wlr_swapchain_has_buffer(struct wlr_swapchain *swapchain,
+ 		struct wlr_buffer *buffer) {
+ 	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {

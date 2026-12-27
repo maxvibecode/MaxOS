@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="maxos_shell_v1">
+  <copyright>
+    Copyright 2026 The MaxOS project
+    SPDX-License-Identifier: MIT
+  </copyright>
+
+  <description summary="private link between the MaxOS window manager and desktop shell">
+    Lets the desktop shell and MaxOS apps ask for glass panels, and tells the
+    shell about shortcuts and window snapping that the window manager handles.
+  </description>
+
+  <interface name="maxos_shell_manager_v1" version="2">
+    <request name="destroy" type="destructor"/>
+    <request name="get_glass">
+      <description summary="describe the glass parts of a surface"/>
+      <arg name="id" type="new_id" interface="maxos_glass_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+    <request name="get_shell">
+      <description summary="receive events meant for the desktop shell"/>
+      <arg name="id" type="new_id" interface="maxos_shell_v1"/>
+    </request>
+  </interface>
+
+  <interface name="maxos_glass_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="set_panels">
+      <description summary="replace the list of glass panels">
+        An array of signed 32-bit integers, seven per panel: x, y, width,
+        height, corner radius, shadow size and blur strength (0 to 100). It takes
+        effect with the next wl_surface.commit.
+      </description>
+      <arg name="panels" type="array"/>
+    </request>
+    <enum name="animation">
+      <entry name="none" value="0"/>
+      <entry name="fade" value="1"/>
+      <entry name="slide_up" value="2"/>
+      <entry name="slide_down" value="3"/>
+      <entry name="slide_left" value="4"/>
+      <entry name="slide_right" value="5"/>
+      <entry name="scale" value="6"/>
+    </enum>
+    <request name="set_animation">
+      <description summary="how the surface appears and disappears"/>
+      <arg name="kind" type="uint" enum="animation"/>
+    </request>
+  </interface>
+
+  <interface name="maxos_shell_v1" version="2">
+    <request name="destroy" type="destructor"/>
+    <event name="action">
+      <description summary="a shortcut bound to the ShellAction action was pressed"/>
+      <arg name="name" type="string"/>
+    </event>
+    <event name="snap_menu">
+      <description summary="show snap layouts for a window">
+        Sent when the pointer rests on a window's maximize button. The box is the
+        button's place on the named output.
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <event name="snap_menu_cancel"/>
+    <request name="snap">
+      <description summary="place the window the snap menu was opened for">
+        Box in ten-thousandths of the output's free area.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+    <event name="snapped">
+      <description summary="a window was snapped, leaving this area free">
+        Box in ten-thousandths of the free area of the named output, so the shell
+        can offer another window for it.
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <request name="snap_active">
+      <description summary="place the active window">
+        Like snap, for the window that has the keyboard focus.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+    <event name="keyboard_layout">
+      <arg name="index" type="uint"/>
+      <arg name="count" type="uint"/>
+      <arg name="name" type="string"/>
+    </event>
+    <request name="set_keyboard_layout">
+      <arg name="index" type="uint"/>
+    </request>
+    <request name="list_windows">
+      <description summary="send window_workspace and window_process for every window"/>
+    </request>
+    <event name="window_workspace">
+      <description summary="the virtual desktop a window is on">
+        Sent for new windows and whenever a window moves. The window is a
+        zwlr_foreign_toplevel_handle_v1 of the same client, the index counts
+        from 0.
+      </description>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="index" type="uint"/>
+    </event>
+    <request name="move_window">
+      <description summary="move a window to another virtual desktop"/>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="index" type="uint"/>
+    </request>
+    <request name="list_places">
+      <description summary="ask where the visible windows are">
+        Answered with one window_place event for each window, the topmost first.
+      </description>
+    </request>
+    <event name="window_place">
+      <description summary="the place of a window with its title bar, on its display"/>
+      <arg name="output" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <event name="outside_pressed">
+      <description summary="a button was pressed outside of the shell's surfaces">
+        The shell closes its menus and flyouts.
+      </description>
+    </event>
+    <event name="window_process">
+      <description summary="the process a window belongs to">
+        Sent together with the first window_workspace event of a window.
+      </description>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="pid" type="uint"/>
+    </event>
+    <event name="window_icon">
+      <description summary="the icon a window brings along">
+        Pixels in ARGB, the colors multiplied with alpha. Sent for new windows
+        and whenever the icon changes.
+      </description>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="pixels" type="fd"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="stride" type="uint"/>
+    </event>
+    <event name="window_attention" since="2">
+      <description summary="a window in the background wants to be noticed">
+        Its button in the taskbar shows that until the window becomes active, or
+        until the event is sent again with 0.
+      </description>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="on" type="uint"/>
+    </event>
+    <event name="window_beside" since="2">
+      <description summary="a window is already part of the layout">
+        Sent before snapped, for each window that was snapped earlier and can
+        still be seen next to the new one.
+      </description>
+      <arg name="window" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+    </event>
+    <event name="text_wanted" since="2">
+      <description summary="a tapped text field waits for a keyboard">
+        Only sent on a computer with a touch screen and without a keyboard: 1
+        when somebody tapped into a text field, 0 when they left it.
+      </description>
+      <arg name="wanted" type="uint"/>
+    </event>
+  </interface>
+</protocol>
