@@ -17,7 +17,7 @@ MAXOS_SUFFIX=${MAXOS_BUILD:+"+maxos${MAXOS_VERSION%%.*}.$MAXOS_BUILD"}
 MAXOS_RELEASE=${MAXOS_RELEASE:-$SRC/release} # where it is published, with which key, and what is new; tests have their own
 export MAXOS_VERSION MAXOS_CODENAME MAXOS_RELEASE MAXOS_BUILD=${MAXOS_BUILD:-}
 
-mkdir -p "$WORK" "$CACHE/downloads" "$REPO"
+[ "$(id -u)" != 0 ] || mkdir -p "$WORK" "$CACHE/downloads" "$REPO" # without root, it only compares (mkpkg.sh --hashes)
 
 if [ -t 1 ]; then _b=$'\e[1;36m' _r=$'\e[1;31m' _n=$'\e[0m'; else _b='' _r='' _n=''; fi
 say() { printf '%s==>%s [%3ds] %s\n' "$_b" "$_n" "$SECONDS" "$*"; }
