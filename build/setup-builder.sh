@@ -89,7 +89,11 @@ wine="flex bison gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 li
 	libavcodec-dev libavformat-dev libavutil-dev libgl-dev"
 rust="rustup"
 
-# These must match the versions in the image (see apt-preferences).
+# These must match the versions in the image, so the same rules pick them, and one more that only building needs.
+# Anything they bring along stays with $codename.
+rules=/etc/apt/preferences.d/maxos-builder
+sed "s/\r\$//; s/@CODENAME@/$codename/; s/^Package: src:.*/& src:wayland-protocols/" "$(dirname "$0")/../packages/maxos-base/files/apt-preferences" >$rules
+grep -q "wayland-protocols" $rules && ! grep -q @ $rules || { echo "The rules for apt could not be made" >&2; exit 1; }
 backports="libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libxkbcommon-x11-0 libxkbregistry-dev
 	libgbm-dev libegl-mesa0 libgl1-mesa-dri libglx-mesa0 mesa-libgallium mesa-vulkan-drivers"
 
@@ -110,7 +114,7 @@ if [ "${1:-}" = testing ]; then
 fi
 
 # shellcheck disable=SC2046,SC2086
-if [ -n "$(missing $backports)" ]; then apt-get install -y -q -t "$codename-backports" $backports; fi
+if [ -n "$(missing $backports)" ]; then apt-get install -y -q $backports; fi
 # shellcheck disable=SC2046,SC2086
 todo=$(missing $general $image $testing $compositor $qt $session $wine $rust)
 # shellcheck disable=SC2086
