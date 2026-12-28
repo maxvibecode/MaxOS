@@ -34,8 +34,9 @@ class VMError(Exception):
 
 
 def wait(seconds):
-    """For things that can't be asked for, such as a menu that is drawn"""
-    time.sleep(seconds * SLOW)
+    """For things that can't be asked for, such as a menu that is drawn. A slow computer needs longer for that. Longer waits
+    are for the clocks of the system itself, countdowns and timers, and those run at the same speed everywhere."""
+    time.sleep(seconds * SLOW if seconds < 3 or not KVM else seconds)
 
 
 def make_disk(path, size="40G"):
