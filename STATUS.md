@@ -11,7 +11,7 @@ that package and the ISO.
 What passed on which ISO of that day is listed in `docs/LEAN.md`, "Tested after the changes". Two results to know:
 
 - `drivers.py weak` misses its limit narrowly (201 to 211 instead of 200 ms) while other programs run on the build computer.
-  On a quiet one it passed with 167 ms.
+  On the quiet computer the final ISO passed three times in a row (158 ms).
 - `desktop.py switch` failed once and then passed three times. The typed password was refused, probably because the test types so fast.
 
 An agent that had not built MaxOS tested the candidate of 09:36 and found 15 things. 13 are fixed. Two small ones stay: dates of

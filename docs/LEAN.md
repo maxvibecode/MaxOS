@@ -202,11 +202,12 @@ more. "Final" in the table means that the test ran on the last one.
 | A signed driver under Secure Boot; one of the first 64-bit processors | `tests/drivers.py` | 14:07 | 2 of 2 |
 | Games in Lite, Balanced and Full | `tests/games.py` | 12:14 | 3 of 3 |
 | Updates: power cuts, broken kernels and desktops, going back, the next major version, drivers, firmware | `tests/update.py` | 12:14 | 20 of 20 |
-| 2 GB of memory, no graphics card and a browser open | `tests/drivers.py` weak | 12:14 | passed, see below |
+| 2 GB of memory, no graphics card and a browser open | `tests/drivers.py` weak | 15:19 | passed three times in a row, see below |
 
 - **Desktop:** changing between two people failed once, because the password that the test typed was refused. It typed 25
   characters a second while the build computer was busy. Three repeats passed.
-- **Weak computer:** on the quiet build computer, Files answered after 167 ms. With other programs running there, the later ISOs
-  needed 201 to 211 ms, and the limit is 200. In one of those three runs a single scroll took 2.8 seconds.
+- **Weak computer:** on the quiet build computer the final ISO passed three times in a row. Files answered after 158 ms, everything
+  else after 55 to 62 ms. With other programs running there, Files needed 201 to 211 ms, and the limit is 200. In one of those
+  three runs a single scroll took 2.8 seconds.
 - **The general check** had stopped halfway on the ISOs of 12:14 and 14:07, and that was noticed late. It was the check's own
   fault, and the complete run on the final ISO is the one that counts.

@@ -86,6 +86,7 @@ next) # another library or compiler shows its problems here; nothing of it is pu
 	JOBS=$threads bash build/mkpkg.sh
 	;;
 image)
+	ready # every step starts in an empty container; only the folders $work and /var/cache/maxos go from one to the next
 	JOBS=$threads bash build/image.sh
 	bash packages/maxos-usb-maker/portable.sh out
 	mkdir -p out/packages
