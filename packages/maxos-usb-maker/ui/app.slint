@@ -252,7 +252,8 @@ export component App inherits Window {
                     "Leave the USB drive in, or plug it into the other computer.",
                     root.windows ? "In Windows, hold Shift and choose Restart. Then pick “Use a device” and the USB drive." : "Restart, and press the key for the start menu at once: F12, F8, F9, F11 or Esc, depending on the brand.",
                     root.windows ? "On another computer: press F12, F8, F9, F11 or Esc right after switching it on." : "Pick the USB drive in the list. Secure Boot can stay on.",
-                    "MaxOS starts. Try it, or choose “Install MaxOS”."
+                    "MaxOS starts. Try it, or choose “Install MaxOS”.",
+                    root.windows ? "If Windows asks to format the USB drive, choose Cancel. It can't read MaxOS, and formatting would delete it." : "To use the USB drive for files again later, format it."
                 ] : HorizontalLayout {
                     spacing: 14px;
                     VerticalLayout { alignment: start; Rectangle { width: 24px; height: 24px; border-radius: 12px; background: Look.accent.with-alpha(0.22); Label { text: i + 1; font-size: 12px; font-weight: 600; color: Look.accent; horizontal-alignment: center; } } }

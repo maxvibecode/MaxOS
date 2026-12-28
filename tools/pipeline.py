@@ -181,7 +181,9 @@ def look(args):
     write(f"{SOURCE}/VERSION", version + "\n")
     news = about("news")
     if news.get("since") and news["since"] != (stable_version or "0"):
-        news = {}  # it was about the version that everybody has by now
+        # What everybody has read by now goes. What a person added since then stays.
+        had = json.loads(entries.get(("maxos-release", major), {}).get("MaxOS-News") or "{}").get("notes", [])
+        news = {"notes": [n for n in news.get("notes", []) if n not in had]}
     notes = [n for n in news.get("notes", []) if not any(n.startswith(WORDS[c["name"]].split("{")[0]) for c in changes if c["name"] in WORDS)]
     notes += [WORDS[c["name"]].format(c["new"]) for c in changes if c["name"] in WORDS]
     keep("news", {"since": stable_version or "0", "notes": notes, "performance": news.get("performance", [])})

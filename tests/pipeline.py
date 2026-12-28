@@ -149,6 +149,7 @@ def main():
             write(f"{source}/{name}", text)
         # One package changes
         write(source + "/packages/maxos-one/file", "second\n")
+        write(source + "/release/news.json", json.dumps({"since": "1.0.0", "notes": ["What 1.0.1 brings"]}))
         told = run("look", "--build", "20270103.1")
         check("A change makes the next version", told.get("build") == "yes" and told.get("version") == "1.0.1" and told.get("iso") == "no", told)
         taken = build("20270103.1")
@@ -184,11 +185,12 @@ def main():
         check("The page of the version still has the ISO's address and the USB Maker", json.loads(page("latest/download/latest.json")) == iso and page("latest/download/MaxOS-USB-Maker.exe") == b"a program\n" and page("latest/download/measured.json") == b"{}\n")
         # Something newer from others
         newer.append({"name": "dxvk", "old": "3.2.1", "new": "3.2.2"})
+        write(source + "/release/news.json", json.dumps({"since": "1.0.0", "notes": ["What 1.0.1 brings", "What a person added"]}))
         told = run("look", "--build", "20270110.1")
         newer.clear()
         with open(source + "/release/news.json", encoding="utf-8") as f:
             news = json.load(f)
-        check("A newer DXVK makes the next version, and people can read it", told.get("version") == "1.0.2" and news["notes"] == ["Games with DirectX 8 to 11 run with DXVK 3.2.2"], (told, news))
+        check("A newer DXVK makes the next version, and people can read it", told.get("version") == "1.0.2" and news["notes"] == ["What a person added", "Games with DirectX 8 to 11 run with DXVK 3.2.2"], (told, news))
         # Better or worse?
         result = {"machine": "A", "profiles": {n: {"memory": {"used": m}, "start": "Startup finished in 1.9s (kernel) + 2.3s (userspace) = 4.200s", "disk used": 2300, "processes": 30} for n, m in (("lite", 330), ("full", 420))}}
         write(folder + "/old.json", json.dumps(result))

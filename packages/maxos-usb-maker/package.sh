@@ -11,6 +11,7 @@ build() {
 	export RUSTUP_HOME=/var/cache/maxos/rustup CARGO_HOME=/var/cache/maxos/cargo CARGO_TARGET_DIR=$WORK/usb-maker/native
 	bash "$SRC/packages/maxos-usb-maker/pictures.sh" "$PWD"
 	. "$SRC/packages/maxos-usb-maker/address.sh"
+	CARGO_TARGET_DIR=$WORK/usb-maker/tests cargo test --locked # what it does with a drive that breaks or answers strangely, in memory
 	cargo build --release --locked
 }
 

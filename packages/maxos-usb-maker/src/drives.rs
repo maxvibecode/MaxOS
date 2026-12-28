@@ -7,7 +7,10 @@ use std::io;
 pub trait Target {
     fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()>;
     fn read_at(&mut self, offset: u64, data: &mut [u8]) -> io::Result<()>;
+    /// Everything that was written leaves the caches
     fn finish(&mut self) -> io::Result<()>;
+    /// The system looks at the drive anew. Only after everything was checked, because Windows may write to it then.
+    fn announce(&mut self) {}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -241,10 +244,11 @@ mod linux {
             self.0.read_at(offset, data)
         }
         fn finish(&mut self) -> io::Result<()> {
+            self.0.finish()
+        }
+        fn announce(&mut self) {
             use std::os::fd::AsRawFd;
-            self.0.finish()?;
             unsafe { libc::ioctl(self.0.0.as_raw_fd(), 0x125f) }; // BLKRRPART: read the partitions again
-            Ok(())
         }
     }
 }
@@ -432,8 +436,10 @@ mod windows {
             if unsafe { FlushFileBuffers(self.disk.0) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let _ = self.disk.control(IOCTL_DISK_UPDATE_PROPERTIES, &[], &mut []);
             Ok(())
+        }
+        fn announce(&mut self) {
+            let _ = self.disk.control(IOCTL_DISK_UPDATE_PROPERTIES, &[], &mut []);
         }
     }
 }

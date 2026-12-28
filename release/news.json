@@ -1,5 +1,10 @@
 {
  "since": "1.0.0",
- "notes": [],
+ "notes": [
+  "The App Store shows last week's picks until the new ones are chosen.",
+  "The installer warns before you erase a drive that a Windows on another drive starts from.",
+  "The installer calls Linux systems on Btrfs drives by their name.",
+  "The USB Maker for Windows no longer stops at the end of writing."
+ ],
  "performance": []
 }

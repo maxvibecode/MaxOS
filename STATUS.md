@@ -55,7 +55,11 @@ Next:
      **`.github/workflows` must not change while a run is about to publish**.
    - The whole pipeline can be rehearsed here in an empty Debian container before sending it. The tests need `MAXOS_SLOW=3` there as
      well, because GitHub's machines have it.
-2. A first start on a real computer, from a real USB drive.
+2. A first start on a real computer, from a real USB drive. **The first try on 28 December found a fault:** on the owner's real drive the
+   USB Maker for Windows wrote everything and then stopped with "Incorrect function (os error 1)". Windows has no command that empties
+   the cache of a whole drive, so it would probably have stopped on every drive. Practice mode writes to a file and never showed that.
+   Now this answer doesn't count as a broken drive, everything is still read back, and Windows is told about the new partitions only
+   after that. Tests in `write.rs`. **Not yet confirmed on the real drive.**
 3. The Windows machine with a real Windows, as soon as there is a Windows ISO.
 
 `build.cmd try` opens the ISO in a window on Windows (`tests/try.sh`). Its virtual drive in `/var/tmp/maxos-build/try` belongs to the owner.
