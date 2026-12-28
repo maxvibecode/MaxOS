@@ -83,6 +83,8 @@ All of this is free for a public repository. A file in a release may have up to 
 
 It needs a GitHub account. It creates the public repository and the keys, gives GitHub the first key for the publishing step, and sends the source. The first ISO is on the page of the repository some hours later. The file with the keys must be kept safe: without it, nothing can be published for computers that have MaxOS already.
 
+The account and the repository can get another name later. GitHub then leads the computers from the old address to the new one, and the next daily run puts the new address into MaxOS. This stops working if somebody else takes the old name before a computer has that update, so a new name is better chosen before many people use MaxOS.
+
 ## What still needs a person
 
 Computers keep getting security fixes, kernels, drivers and apps without anybody, because these come from Debian, Flathub and the makers. Some things in the source of MaxOS can't be decided by a machine. GitHub then sends a mail, or opens an issue:

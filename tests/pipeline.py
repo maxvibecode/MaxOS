@@ -127,6 +127,18 @@ def main():
         told = run("look", "--build", "20270102.1")
         check("Without a change nothing is built", told.get("build") == "no", told)
         check("The same issue is not opened twice", len(publish.ask("GET", "/issues")) == 1)
+        # The account gets another name
+        before = {}
+        for name in ("VERSION", "release/distribution.conf", "release/news.json"):
+            with open(f"{source}/{name}", encoding="utf-8") as f:
+                before[name] = f.read()
+        os.environ["GITHUB_REPOSITORY"] = "another-name/maxos"
+        told = run("look", "--build", "20270102.2")
+        os.environ["GITHUB_REPOSITORY"] = "maker/maxos"
+        with open(source + "/release/distribution.conf", encoding="utf-8") as f:
+            check("After a new name of the account the next version has the new address", told.get("build") == "yes" and "\nRepository=another-name/maxos\n" in f.read(), told)
+        for name, text in before.items():
+            write(f"{source}/{name}", text)
         # One package changes
         write(source + "/packages/maxos-one/file", "second\n")
         told = run("look", "--build", "20270103.1")

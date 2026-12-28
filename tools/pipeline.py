@@ -129,7 +129,19 @@ def following(version):
 
 # ---------------------------------------------------------------- Is there something to do?
 
+def address():
+    """Somebody may give their account or the repository another name. GitHub leads computers from the old address to the
+    new one, but only until another person takes the old name. So the new one goes out with the next version."""
+    here, path = os.environ.get("GITHUB_REPOSITORY", ""), f"{RELEASE}/distribution.conf"
+    text = read(path)
+    known = re.search(r"(?m)^Repository=(.*)$", text)
+    if here and known and known[1].strip() not in ("", here):
+        write(path, text.replace(known[0], f"Repository={here}", 1))
+        summary(f"MaxOS moved from {known[1].strip()} to {here}. The next version knows the new address.")
+
+
 def look(args):
+    address()
     entries, everything = offered()
     file_version = read(f"{SOURCE}/VERSION").strip()
     major = int(file_version.split(".")[0])
