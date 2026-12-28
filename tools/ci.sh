@@ -69,9 +69,10 @@ outside)
 		devices=(--device /dev/kvm)
 	fi
 	names=() # secrets are not among them: only the steps that publish have the key, and they don't build anything
-	while read -r name; do names+=(-e "$name"); done < <(compgen -e | grep -E '^(GITHUB_[A-Z_]+|MAXOS_(BUILD|VERSION|CODENAME|SLOW)|JOBS|WINE_JOBS)$' | grep -v TOKEN)
+	# With their values, because sudo on newer systems gives nothing of the environment to the program it starts
+	while read -r name; do names+=(-e "$name=${!name}"); done < <(compgen -e | grep -E '^(GITHUB_[A-Z_]+|MAXOS_(BUILD|VERSION|CODENAME|SLOW)|JOBS|WINE_JOBS)$' | grep -v TOKEN)
 	image=debian:${MAXOS_CODENAME:-$(sed -n 's/^Debian=//p' release/distribution.conf | tr -d '[:space:]')}
-	sudo -E docker run --rm --privileged "${devices[@]}" "${names[@]}" -v "$PWD:/maxos" -v "$disk/work:$work" -v "$disk/cache:/var/cache/maxos" \
+	sudo docker run --rm --privileged "${devices[@]}" "${names[@]}" -v "$PWD:/maxos" -v "$disk/work:$work" -v "$disk/cache:/var/cache/maxos" \
 		${RUNNER_TEMP:+-v "$RUNNER_TEMP:$RUNNER_TEMP"} -w /maxos "$image" bash /maxos/tools/ci.sh "$@"
 	sudo chown -R "$(id -u):$(id -g)" .
 	;;

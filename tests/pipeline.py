@@ -61,7 +61,7 @@ def main():
         f.write(subprocess.run(["gpg", "--export"], check=True, env=env, capture_output=True).stdout)
     here = f"http://127.0.0.1:{PORT}"
     output = folder + "/output"
-    os.environ.update(PATH=env["PATH"], GITHUB_REPOSITORY="maker/maxos", GITHUB_API_URL=here, GITHUB_SERVER_URL=here, GITHUB_TOKEN="x", MAXOS_SIGNING_KEY=secret, MAXOS_REPO=work, MAXOS_RELEASE=source + "/release", GITHUB_OUTPUT=output)
+    os.environ.update(PATH=env["PATH"], GITHUB_REPOSITORY="maker/maxos", GITHUB_API_URL=here, GITHUB_SERVER_URL=here, GITHUB_TOKEN="x", MAXOS_SIGNING_KEY=secret, MAXOS_REPO=work, MAXOS_RELEASE=source + "/release", GITHUB_OUTPUT=output, GITHUB_STEP_SUMMARY=folder + "/summary")
     server = subprocess.Popen([sys.executable, HERE + "/fake_github.py", hub, str(PORT)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", PORT), 1):
@@ -118,8 +118,10 @@ def main():
         write(folder + "/MaxOS-1.0.0-amd64.iso", "This is an ISO\n" * 1000)
         write(folder + "/MaxOS-USB-Maker.exe", "a program\n")
         write(folder + "/measured.json", "{}\n")
+        write(hub + "/late", "3")
         run("publish", work, "--build", "20270101.1", "--iso", folder + "/MaxOS-1.0.0-amd64.iso", "--extra", folder + "/MaxOS-USB-Maker.exe", folder + "/measured.json")
         first = offered("stable")
+        check("It waits until GitHub shows a new release", not os.path.exists(hub + "/late"))
         check("The first version goes to everybody at once", set(first) == {"maxos-release", "maxos-one", "maxos-two"} and first["maxos-one"]["Version"] == "1.0.0+maxos1.20270101.1", first)
         iso = json.loads(page("latest/download/latest.json"))
         check("The USB Maker finds the ISO", page(iso["file"].split("/releases/")[1]) == ("This is an ISO\n" * 1000).encode() and iso["version"] == "1.0.0" and iso["size"] == 15000, iso)
@@ -213,6 +215,19 @@ def main():
         run("look", "--build", "20270114.1")
         build("20270114.1")
         code = run("publish", work, "--build", "20270114.1")["code"]
+        # Each step runs in a container, and sudo may clear the environment
+        stand_in = folder + "/bin"
+        os.makedirs(stand_in)
+        for name, text in (("sudo", 'exec env -i PATH="$PATH" "$@"'), ("docker", 'printf "%s\\n" "$@"; env')):
+            write(f"{stand_in}/{name}", f"#!/bin/sh\n{text}\n")
+            os.chmod(f"{stand_in}/{name}", 0o755)
+        with open(source + "/tools/ci.sh", encoding="utf-8") as f:
+            text = f.read()
+        write(source + "/tools/ci-test.sh", text.replace("export PATH=", f"export PATH={stand_in}:", 1))
+        words = subprocess.run(["bash", source + "/tools/ci-test.sh", "outside", "measure"], capture_output=True, text=True, check=False,
+                               env={**os.environ, "MAXOS_BUILD": "20270120.1", "MAXOS_SLOW": "3", "MAXOS_DISK": folder}).stdout.splitlines()
+        check("A step in its container knows what the workflow said, but no secrets", {"MAXOS_BUILD=20270120.1", "MAXOS_SLOW=3", "GITHUB_REPOSITORY=maker/maxos", "measure"} <= set(words)
+              and not any("TOKEN" in w or "SIGNING" in w for w in words), words)
         check("Another key is refused, and nothing changes", "does not belong" in str(code) and offered("testing") == now["testing"], code)
         run("alive")
     finally:

@@ -20,6 +20,7 @@ works the same on any Linux.
 The environment is that of publish.py. What changes in the source (versions, notes, holds) is
 written into the files of the checkout; the workflow commits it before the build is published."""
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -267,6 +268,16 @@ def page(version, news):
     return "\n".join([*lines, "", "Computers with MaxOS install this by themselves. Nobody has to download anything here."])
 
 
+def visible(tag):
+    """It can take a moment until GitHub shows everybody what was just published"""
+    for attempt in range(16):
+        with contextlib.suppress(OSError, TypeError, SystemExit):
+            if publish.published("testing")[0].get("MaxOS-Tag") == tag:
+                return
+        time.sleep(min(2 ** attempt, 20))
+    raise SystemExit(f"GitHub does not show {tag} in the testing channel. The daily run gives it to everybody in three days.")
+
+
 def do_publish(args):
     version = read(f"{SOURCE}/VERSION").strip()
     if args.since:  # a commit of the workflow: the tag has to show exactly what it was built from
@@ -275,6 +286,7 @@ def do_publish(args):
     tag = publish.main(words)
     summary(f"Published {tag} in the {args.channel} channel" if tag else "There was nothing to publish.")
     if tag and args.channel == "testing" and not publish.published("stable")[1]:
+        visible(tag)
         args.days = 0  # the first version of all: nobody has an older one that could be protected
         promote(args)
 

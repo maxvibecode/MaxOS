@@ -96,6 +96,14 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         if m := re.fullmatch(r"(/[^/]+/[^/]+)/releases/latest/download/(.+)", path):
             r = next((r for r in reversed(d["releases"]) if r.get("latest")), None)
             return self.away(f"{m[1]}/releases/download/{r['tag_name']}/{m[2]}") if r else self.answer({}, 404)
+        if path.endswith("/releases/download/testing/InRelease") and os.path.exists(FOLDER + "/late"):  # the first questions come too early
+            with open(FOLDER + "/late", encoding="utf-8") as f:
+                left = int(f.read()) - 1
+            os.remove(FOLDER + "/late")
+            if left:
+                with open(FOLDER + "/late", "w", encoding="utf-8") as f:
+                    f.write(str(left))
+            return self.answer({}, 404)
         if m := re.fullmatch(r"/[^/]+/[^/]+/releases/download/([^/]+)/(.+)", path):
             r = next((r for r in d["releases"] if r["tag_name"] == m[1] and not r["draft"]), None)
             a = next((a for a in r["assets"] if a["name"] == m[2]), None) if r else None
