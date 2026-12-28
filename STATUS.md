@@ -23,8 +23,20 @@ Next:
    address and gets only Debian's updates. The key and the source are there. The first runs stopped at differences between GitHub's
    machines and this one, all corrected (`git log`). The run of 19:27 built everything, and its update tests
    found two real faults that only show on slow computers: after a power cut an update could be missing in the history (disks without
-   snapshots), and the search for updates did not wait for the note about a failed start. Both are corrected. **The run of 22:10 has
-   them. Nothing is published yet.**
+   snapshots), and the search for updates did not wait for the note about a failed start. Both are corrected. The run of 22:04 stopped at the
+   last package, because gitlab.freedesktop.org sent wlroots packed in another format. Now a fixed release file is used, sources are
+   loaded before anything is built, and built packages go from one run to the next (`kept` in `tools/ci.sh`).
+   **Version 1.0.0-20261228.16 is online since 28 December, 05:22** (run 52246558951, all tests passed, for everybody).
+   Checked from the public address: the signature, all 17 packages, the ISO, installations with Secure Boot and with BIOS, the USB
+   Maker for Windows (practice mode, exact copy), and a computer that updated itself from Debian's servers and from GitHub. `out/` has
+   the published ISO now. One check failed there: the App Store had no picks, because Flathub's list for a new week is empty at first.
+   The store shows last week's then, and the check allows it. That goes out with the next version, first in the testing channel and
+   after three days to everybody. In the build environment (`export HOME=/root GH_REPO=maxvibecode/MaxOS`):
+   - `bash /root/run.sh RUN` follows a run; `gh run rerun RUN --failed` repeats only what failed.
+   - `bash /root/online2.sh files`, then `install` and `updates` check what is online, like any user would get it.
+   Helper scripts are in `/root/*.sh` and `/root/helpers` of the build environment.
+   - Still a good idea: a copy of all sources in a release named `sources`. `fetch()` in `build/lib.sh` already looks there, but
+     nothing puts them there yet.
    - The owner's account got a new name that day (before: another one, still in the history). The daily run now adopts a new name by itself.
    - A run saves its own commit on `main` before it publishes. So nothing should be sent to `main` in that time, and
      **`.github/workflows` must not change while a run is about to publish**.

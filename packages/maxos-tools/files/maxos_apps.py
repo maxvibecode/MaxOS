@@ -849,10 +849,15 @@ def browse(what, limit=60):
     def front():
         with ThreadPoolExecutor(8) as pool:
             lists = {name: pool.submit(rows, address, 24) for name, address in LISTS.items()}
-            try:
-                week = [a["app_id"] for a in json.loads(web(f"{FLATHUB}app-picks/apps-of-the-week/{time.strftime('%Y-%m-%d')}"))["apps"]]
-            except (Problem, KeyError, ValueError):
-                week = []  # the page works without them
+            week = []  # the page works without them
+            for back in (0, 7):  # early in a week, nobody at Flathub may have chosen the new ones yet
+                day = time.strftime("%Y-%m-%d", time.localtime(time.time() - back * 86400))
+                try:
+                    week = [a["app_id"] for a in json.loads(web(f"{FLATHUB}app-picks/apps-of-the-week/{day}"))["apps"]]
+                except (Problem, KeyError, ValueError):
+                    break
+                if week:
+                    break
             picks = [p for p in pool.map(pick, week[:5]) if p]
             return {**{name: part.result() for name, part in lists.items()}, "picks": picks}
     if what == "front":

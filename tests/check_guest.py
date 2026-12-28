@@ -241,7 +241,8 @@ def search():
 @check("The App Store has something to show", online=True)
 def store():
     front = json.loads(sh("app browse front", user=True, timeout=60).splitlines()[-1])
-    assert all(len(front[k]) >= 3 for k in ("popular", "trending", "new", "picks")), {k: len(v) for k, v in front.items()}
+    # People at Flathub choose the picks, so there may be none for a while. The page works without them.
+    assert all(len(front[k]) >= 3 for k in ("popular", "trending", "new")), {k: len(v) for k, v in front.items()}
     said = sh("app about --from system audacity", user=True, timeout=60).splitlines()
     about = [(a["source"], a["size"], a["needs"]) for a in json.loads(said[-1])]
     assert {"system", "flatpak"} <= {a[0] for a in about} and all(size > 1e6 and needs > 1e6 for _, size, needs in about), (len(said), about)

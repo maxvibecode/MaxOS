@@ -13,6 +13,16 @@ A 64-bit desktop system for people who come from Windows or from another Linux. 
 More pictures are in [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md). What works, and what does not, is in [PARITY.md](PARITY.md).
 [STATUS.md](STATUS.md) says how far the work is.
 
+## Get MaxOS
+
+1. Download the USB Maker [for Windows](../../releases/latest/download/MaxOS-USB-Maker.exe) or [for Linux](../../releases/latest/download/MaxOS-USB-Maker-linux) (on Linux, make the file executable first).
+2. Start it, choose a USB drive with at least 4 GB, and let it load and write MaxOS. **Everything on that drive is erased.**
+3. Restart the computer from the USB drive. You can try MaxOS without changing anything on the computer, and install it from there.
+
+Windows may warn that it doesn't know the app, because it isn't signed with a bought certificate. **More info** and then **Run anyway** opens it.
+
+MaxOS needs a 64-bit computer with 2 GB of memory and 20 GB of space. **So far it has been tested in virtual machines, not on real computers**, so make a backup before you install it. After that it updates itself; there is nothing to download again.
+
 ## Build it
 
 One command, from the folder of the project. The ISO and the USB Maker appear in `out/`.
