@@ -595,12 +595,14 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
 
     def rehearsal(self):
         """The new desktop program is broken. The rehearsal finds that before anybody meets it."""
+        desktop = self.version("maxos-desktop")  # only what changed is built anew, so every package has its own number
         self.good_release()
         self.hub.package("maxos-desktop", SECOND, lambda f: write(f + "/usr/libexec/maxos/maxos-desktop", "#!/bin/sh\necho broken >&2\nexit 1\n", 0o755))
         self.publish(SECOND, version=self.hub.number(1))
         self.until("The refusal", lambda: self.history() and self.history()[0]["result"] == "failed", 120, 1)
         self.check("The broken desktop is refused", "desktop" in self.history()[0]["why"], self.history()[0])
-        self.check("The computer is as before", self.version("maxos-desktop") == self.old and "maxos.update" not in self.sh("cat /boot/grub/grub.cfg") and self.sh("btrfs subvolume list / | grep -c @next") == "0")
+        seen = {"desktop": self.version("maxos-desktop"), "menu": self.sh("grep -c maxos.update /boot/grub/grub.cfg"), "copy": self.sh("btrfs subvolume list / | grep @next")}
+        self.check("The computer is as before", seen == {"desktop": desktop, "menu": "0", "copy": ""}, seen)
         before = self.sh("maxos-restore list | grep -c .")
         self.check("The restore point made for it is gone", before == "0" or "Before the update" not in self.sh("maxos-restore list"), self.sh("maxos-restore list"))
         self.restart()
