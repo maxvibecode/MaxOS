@@ -1,10 +1,10 @@
 # MaxOS: status
 
-Last updated: 28 December 2026, 08:40. Updated at every milestone, so that a new session can continue from here.
+Last updated: 28 December 2026, 10:50. Updated at every milestone, so that a new session can continue from here.
 
 ## Right now: MaxOS is online and updates itself
 
-**Online since 28 December: 1.0.0 (build 20261228.16) for everybody, and 1.0.1 (build 20261228.19) in the testing channel.** The
+**Online since 28 December: 1.0.0 (build 20261228.16) for everybody, and 1.0.1 (build 20261228.21) in the testing channel.** The
 workflow Watch gives 1.0.1 to everybody after three days. Checked from the public address: the signature, all packages, the ISO,
 installations with Secure Boot and with BIOS, the USB Maker for Windows (practice mode, exact copy), and **the first real update
 from one published version to the next**: a computer with 1.0.0 found 1.0.1 at GitHub, installed it by itself, and everything worked
@@ -15,7 +15,8 @@ shows last week's picks while Flathub's list for a new week is empty. It was als
 packages were built anew. That uncovered a mistake in the test `rehearsal`, which would have stopped every later version, and
 two in the pipeline: seven packages counted as changed every day, because their fingerprint contained the folder of the source, and
 every new version started the three days of testing anew. Together, nothing would ever have reached everybody. All are corrected, each
-with a test. Because the build script changed, all 17 packages are built once more.
+with a test. Because the build script changed, all 17 packages were built once more
+(build 20261228.21). With it, GitHub says "nothing to build" as it should, and a computer with 1.0.0 updated itself to it.
 **Not seen yet:** a run that the clock starts (Build daily at 03:23 UTC, Watch at 06:47 UTC), and 1.0.1 going to everybody.
 
 **`out/MaxOS-1.0.0-amd64.iso` is the published ISO** (SHA-256 `f59e327c...`). The tests before publishing ran on the one built here on
