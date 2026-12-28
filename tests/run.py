@@ -97,9 +97,7 @@ class Scenario:
         make_disk(self.disk, self.options.get("size", "25G"))
         shutil.rmtree(f"{WORK}/{self.name}", ignore_errors=True)
         self.start(iso=self.iso, iso_as=self.options.get("iso_as", "cdrom"), network=not self.options.get("offline"), extra=["-no-reboot"])
-        wait(6 if self.options["firmware"] != "bios" else 4)
-        self.shot("1-usb-menu")
-        self.vm.key("ret")
+        self.start_menu("1-usb-menu")
         chosen = time.time()
         self.vm.wait_agent(120)
         self.until("The live desktop", lambda: self.sh("test -e /run/user/1000/maxos-ready && echo yes") == "yes", 60)
@@ -196,9 +194,7 @@ class Scenario:
     def first_start(self):
         self.start()
         if self.options.get("windows"):
-            wait(6 if self.options["firmware"] != "bios" else 3)
-            self.shot("10-menu")
-            self.vm.key("ret")
+            self.start_menu("10-menu")
         chosen = time.time()
         if "passphrase" in self.options.get("answers", {}):
             self.passphrase()
@@ -301,6 +297,18 @@ class Scenario:
         self.sign_in()
         self.look()
 
+    def start_menu(self, picture):
+        """The menu starts by itself after some seconds, and later the same key would press a button of the desktop.
+        So the key is only pressed when the menu is really there."""
+        start = time.time()
+        while time.time() - start < 40 * SLOW and not self.vm.has_agent():
+            if self.menu_shows():
+                self.vm.key("ret")
+                shutil.copy(f"{WORK}/{self.name}/look.png", f"{self.out}/{picture}.png")
+                return
+            time.sleep(0.25)
+        self.shot(picture)
+
     def menu_shows(self):
         """The failed system restarts by itself and the menu waits. Its picture stops changing."""
         import hashlib
@@ -309,10 +317,10 @@ class Scenario:
         self.vm.screenshot(path)
         picture = Image.open(path).convert("RGB")
         w, h = picture.size
-        # The selected line of the menu is blue and wide
+        # The selected line of the menu is blue and wide, and the rest is not blue as on the sign-in screen
         line = [picture.getpixel((int(w / 2 + dx), int(h / 2 + dy))) for dx in (-150, 0, 150) for dy in range(-120, 60, 6)]
         self.last = hashlib.sha1(picture.tobytes()).hexdigest()
-        return sum(1 for r, g, b in line if b > 100 and b > r * 1.3) >= 9
+        return 9 <= sum(1 for r, g, b in line if b > 100 and b > r * 1.3) <= 45
 
     def save_log(self):
         """What the computer itself has to say about a failure."""

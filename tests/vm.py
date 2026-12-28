@@ -320,6 +320,13 @@ class VM:
             raise VMError(f"guest agent: {reply['error']['desc']}")
         return reply["return"]
 
+    def has_agent(self):
+        try:
+            self._agent("guest-ping", timeout=1)
+            return True
+        except (OSError, ValueError, VMError):
+            return False
+
     def wait_agent(self, timeout=180):
         deadline = time.time() + timeout * SLOW
         while time.time() < deadline:
