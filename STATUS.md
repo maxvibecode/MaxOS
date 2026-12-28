@@ -1,10 +1,22 @@
 # MaxOS: status
 
-Last updated: 27 December 2026, 18:30. Updated at every milestone, so that a new session can continue from here.
+Last updated: 28 December 2026, 08:40. Updated at every milestone, so that a new session can continue from here.
 
-## Right now: 1.0 is built, tested and on its way to GitHub
+## Right now: MaxOS is online and updates itself
 
-**The final ISO** is `out/MaxOS-1.0.0-amd64.iso` of 27 December, 15:19 (SHA-256 `972bb024...`). One command built everything from a
+**Online since 28 December: 1.0.0 (build 20261228.16) for everybody, and 1.0.1 (build 20261228.19) in the testing channel.** The
+workflow Watch gives 1.0.1 to everybody after three days. Checked from the public address: the signature, all packages, the ISO,
+installations with Secure Boot and with BIOS, the USB Maker for Windows (practice mode, exact copy), and **the first real update
+from one published version to the next**: a computer with 1.0.0 found 1.0.1 at GitHub, installed it by itself, and everything worked
+after the restart (`ci.sh watch testing`). The nightly check now proves that for every version.
+1.0.1 repairs three things: the installer warns when the drive to be erased holds the start files of a Windows on another drive; it
+reads Btrfs drives again (Linux 7.3 refuses the option `nologreplay`), so a Linux on one is called by its name; and the App Store
+shows last week's picks while Flathub's list for a new week is empty. It was also the first version in which only the changed
+packages were built anew. That uncovered a mistake in the test `rehearsal`, which would have stopped every later version.
+**Not seen yet:** a run that the clock starts (Build daily at 03:23 UTC, Watch at 06:47 UTC), and 1.0.1 going to everybody.
+
+**`out/MaxOS-1.0.0-amd64.iso` is the published ISO** (SHA-256 `f59e327c...`). The tests before publishing ran on the one built here on
+27 December, 15:19. One command built everything from a
 fresh checkout in a new environment at 14:07. After one correction in the App Store, the same command ran there once more and renewed
 that package and the ISO.
 
@@ -18,7 +30,8 @@ An agent that had not built MaxOS tested the candidate of 09:36 and found 15 thi
 folders in some zip files, and technical addresses such as `trash:///` in Files. **There was no second independent test after that.**
 
 Next:
-1. **Publishing.** The owner said yes on 27 December. The source goes to the public repository `maxvibecode/MaxOS` with
+1. **Look at the first runs that the clock starts**, and at 1.0.1 going to everybody around 31 December. How MaxOS got online:
+   the owner said yes on 27 December, and the source went to the public repository `maxvibecode/MaxOS` with
    `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). An ISO built before that day doesn't know the
    address and gets only Debian's updates. The key and the source are there. The first runs stopped at differences between GitHub's
    machines and this one, all corrected (`git log`). The run of 19:27 built everything, and its update tests
@@ -26,16 +39,10 @@ Next:
    snapshots), and the search for updates did not wait for the note about a failed start. Both are corrected. The run of 22:04 stopped at the
    last package, because gitlab.freedesktop.org sent wlroots packed in another format. Now a fixed release file is used, sources are
    loaded before anything is built, and built packages go from one run to the next (`kept` in `tools/ci.sh`).
-   **Version 1.0.0-20261228.16 is online since 28 December, 05:22** (run 52246558951, all tests passed, for everybody).
-   Checked from the public address: the signature, all 17 packages, the ISO, installations with Secure Boot and with BIOS, the USB
-   Maker for Windows (practice mode, exact copy), and a computer that updated itself from Debian's servers and from GitHub. `out/` has
-   the published ISO now. One check failed there: the App Store had no picks, because Flathub's list for a new week is empty at first.
-   The store shows last week's then, and the check allows it. The next version also has two repairs of the installer: it warns when the
-   drive to be erased holds the start files of a Windows on another drive, and it reads Btrfs drives again (Linux 7.3 refuses the
-   option `nologreplay`), so a Linux on one is called by its name. The new scenario `two-drives` of `tests/run.py` covers both. It
-   goes out first in the testing channel and after three days to everybody. In the build environment (`export HOME=/root GH_REPO=maxvibecode/MaxOS`):
-   - `bash /root/run.sh RUN` follows a run; `gh run rerun RUN --failed` repeats only what failed.
-   - `bash /root/online2.sh files`, then `install` and `updates` check what is online, like any user would get it.
+   In the build environment (`export HOME=/root GH_REPO=maxvibecode/MaxOS`):
+   - `bash /root/push.sh 'MESSAGE'` sends changes and follows the run; `gh run rerun RUN --failed` repeats only what failed.
+   - `bash /root/online2.sh files`, then `install` and `updates` check what is online, like any user would get it;
+     `bash /root/online3.sh` updates the stable version from the testing channel.
    Helper scripts are in `/root/*.sh` and `/root/helpers` of the build environment.
    - Still a good idea: a copy of all sources in a release named `sources`. `fetch()` in `build/lib.sh` already looks there, but
      nothing puts them there yet.

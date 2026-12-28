@@ -1025,6 +1025,15 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
         bad = [f"{e['result']}: {e.get('why', '')}" for e in past if e["result"] != "installed"]
         self.check("All servers answered", not s.get("unreached") and s.get("waiting") != "offline" and not s.get("problem"), s)
         self.check("What the servers offer today works", not bad, "; ".join(bad))
+        for e in reversed(past):
+            self.say(f"     {e['result']}: " + ", ".join(f"{p['name']} {p.get('new', '')}" for p in e.get("packages", []))[:900])
+        place = "latest/download" if self.args.channel == "stable" else f"download/{self.args.channel}"
+        with open(os.path.join(SOURCE, "release", "distribution.conf"), encoding="utf-8") as f:
+            repository = os.environ.get("GITHUB_REPOSITORY") or re.search(r"(?m)^Repository=(\S+)", f.read())[1]
+        with urllib.request.urlopen(f"https://github.com/{repository}/releases/{place}/Packages", timeout=60) as r:
+            newest = dict(re.findall(r"(?m)^Package: (maxos-\S+)\n(?:[^\n]+\n)*?Version: (\S+)", r.read().decode()))
+        older = {n: has for n, v in newest.items() if (has := self.version(n)) and has != v}
+        self.check(f"MaxOS itself is the newest of the {self.args.channel} channel, {newest['maxos-release']}", bad or not older, older)
         if bad and blamed and past[0]["result"] == "installed":
             with open(f"{self.out}/hold.json", "w", encoding="utf-8") as f:
                 json.dump({"skip": blamed}, f)
