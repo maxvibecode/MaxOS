@@ -7,7 +7,7 @@ export MAXSH_TABLE=${2:-/usr/share/maxos/terminal/windows.tsv}
 work=$(mktemp -d) && cd "$work" || exit 1
 trap 'rm -rf "$work"' EXIT
 touch a.txt b.txt file.txt configure x.ps1 run.bat setup.exe build.sh && chmod +x configure
-mkdir bin && printf '#!/bin/sh\n' > bin/tree && chmod +x bin/tree # MaxOS has it, a build machine may not
+mkdir bin && for name in tree ping; do printf '#!/bin/sh\n' > bin/$name && chmod +x bin/$name; done # MaxOS has them, a build machine may not
 PATH=$work/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 enable -f "$so" __route || exit 1
 good=0 bad=0

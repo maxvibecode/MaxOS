@@ -91,7 +91,7 @@ build_one() {
 		result=$?
 		set -e
 		[ $result = 0 ] || {
-			grep -nE 'error|Error|FAILED|undefined' "$WORK/$name.log" | head -30 >&2
+			{ grep -nE 'error|Error|FAILED|undefined' "$WORK/$name.log" || true; } | head -30 >&2
 			tail -25 "$WORK/$name.log" >&2
 			die "$name failed to build (full log: $WORK/$name.log)"
 		}
