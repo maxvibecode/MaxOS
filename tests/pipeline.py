@@ -7,6 +7,7 @@ computers make of it."""
 import argparse
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
@@ -46,6 +47,10 @@ def small_source(folder):
         write(f"{folder}/packages/{name}/file", "first\n")
     for name in ("news", "holds", "next"):
         write(f"{folder}/release/{name}.json", "{}\n")
+    # The version that comes later has the same content. The real servers are not asked for anything.
+    for version in ("3.2.1", "3.2.2"):
+        write(f"{folder}/../dxvk-{version}.tar.gz", "not a real archive\n")
+    write(f"{folder}/build/sources.list", f"dxvk file://{os.path.dirname(folder)}/dxvk-3.2.1.tar.gz {hashlib.sha256(b'not a real archive' + bytes([10])).hexdigest()}\n")
 
 
 def main():
@@ -61,7 +66,7 @@ def main():
         f.write(subprocess.run(["gpg", "--export"], check=True, env=env, capture_output=True).stdout)
     here = f"http://127.0.0.1:{PORT}"
     output = folder + "/output"
-    os.environ.update(PATH=env["PATH"], GITHUB_REPOSITORY="maker/maxos", GITHUB_API_URL=here, GITHUB_SERVER_URL=here, GITHUB_TOKEN="x", MAXOS_SIGNING_KEY=secret, MAXOS_REPO=work, MAXOS_RELEASE=source + "/release", GITHUB_OUTPUT=output, GITHUB_STEP_SUMMARY=folder + "/summary")
+    os.environ.update(PATH=env["PATH"], GITHUB_REPOSITORY="maker/maxos", GITHUB_API_URL=here, GITHUB_SERVER_URL=here, GITHUB_TOKEN="x", MAXOS_SIGNING_KEY=secret, MAXOS_REPO=work, MAXOS_RELEASE=source + "/release", GITHUB_OUTPUT=output, MAXOS_CACHE=folder + "/cache", GITHUB_STEP_SUMMARY=folder + "/summary")
     server = subprocess.Popen([sys.executable, HERE + "/fake_github.py", hub, str(PORT)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", PORT), 1):

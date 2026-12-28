@@ -6,7 +6,7 @@ export PYTHONDONTWRITEBYTECODE=1 # its cache files next to a source would count 
 
 SRC=${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 WORK=/var/tmp/maxos-build
-CACHE=/var/cache/maxos
+CACHE=${MAXOS_CACHE:-/var/cache/maxos}
 OUT=${MAXOS_OUT:-$SRC/out}
 REPO=${MAXOS_REPO:-$WORK/repo}
 JOBS=${JOBS:-$(nproc)}
