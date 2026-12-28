@@ -32,19 +32,26 @@ NVIDIA_KEY = os.path.join(HERE, "nvidia-580-key.asc")
 NVIDIA_FILES = os.path.join(HERE, "../packages/maxos-hardware/files")
 
 
-def get(address, method="GET", raw=False):
+silent = set()  # servers that don't answer today. Tomorrow they are asked again.
+
+
+def get(address, method="GET", raw=False, patience=25):
+    server = address.split("/")[2]
+    if server in silent:
+        raise OSError(f"{server} does not answer")
     request = urllib.request.Request(address, method=method, headers={"User-Agent": "maxos-upstream"})
     if address.startswith("https://api.github.com/") and os.environ.get("GITHUB_TOKEN"):
         request.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
-    for attempt in range(4):
+    for attempt in range(3):
         try:
-            with urllib.request.urlopen(request, timeout=120) as answer:
+            with urllib.request.urlopen(request, timeout=patience) as answer:
                 return answer.headers if method == "HEAD" else answer.read() if raw else answer.read().decode()
         except urllib.error.HTTPError as error:
-            if error.code < 500 or attempt == 3:
+            if error.code < 500 or attempt == 2:
                 raise
         except OSError:
-            if attempt == 3:
+            if attempt == 2:
+                silent.add(server)
                 raise
         time.sleep(2 ** attempt)
     return None

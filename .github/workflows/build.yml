@@ -24,6 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  PYTHONUNBUFFERED: 1 # what a step said stays readable when it had to be stopped
   # No action for this: git works the same way for years
   SOURCE: git init -q . && git fetch -q --depth 1 ${{ github.server_url }}/${{ github.repository }} ${{ github.sha }} && git checkout -q FETCH_HEAD
   CHANGES: if [ -e changes.tgz ]; then tar xzf changes.tgz && rm changes.tgz; fi

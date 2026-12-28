@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 env:
+  PYTHONUNBUFFERED: 1 # what a step said stays readable when it had to be stopped
   SOURCE: git init -q . && git fetch -q --depth 1 ${{ github.server_url }}/${{ github.repository }} ${{ github.sha }} && git checkout -q FETCH_HEAD
 
 jobs:

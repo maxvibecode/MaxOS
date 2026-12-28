@@ -85,6 +85,9 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         if m := re.fullmatch(r"/repos/[^/]+/[^/]+/releases/tags/(.+)", path):
             r = next((r for r in d["releases"] if r["tag_name"] == m[1] and not r["draft"]), None)
             return self.answer(self.about(r) if r else {"message": "Not Found"}, 200 if r else 404)
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/releases/(\d+)", path):
+            r = next((r for r in d["releases"] if r["id"] == int(m[1])), None)
+            return self.answer(self.about(r) if r else {"message": "Not Found"}, 200 if r else 404)
         if re.fullmatch(r"/repos/[^/]+/[^/]+/releases/latest", path):
             r = next((r for r in d["releases"] if r.get("latest")), None)
             return self.answer(self.about(r) if r else {"message": "Not Found"}, 200 if r else 404)
@@ -149,11 +152,18 @@ class GitHub(http.server.BaseHTTPRequestHandler):
                     f.write(chunk)
                     left -= len(chunk)
             asset = {"id": number, "name": re.sub(r"[^A-Za-z0-9_.@-]", ".", name), "size": os.path.getsize(f"{FOLDER}/assets/{number}")}
+            broken = os.path.exists(FOLDER + "/break")  # one upload breaks off, and as at GitHub an empty file stays
+            if broken:
+                os.remove(FOLDER + "/break")
+                asset["size"] = 0
             with LOCK:
                 d = data()
-                next(r for r in d["releases"] if r["id"] == int(m[1]))["assets"].append(asset)
+                there = next(r for r in d["releases"] if r["id"] == int(m[1]))["assets"]
+                if any(a["name"] == asset["name"] for a in there):
+                    return self.answer({"message": "Validation Failed", "errors": [{"code": "already_exists"}]}, 422)
+                there.append(asset)
                 keep(d)
-            return self.answer(asset, 201)
+            return self.answer({"message": "Bad Gateway"}, 502) if broken else self.answer(asset, 201)
         wish = json.loads(self.body() or b"{}")
         if re.fullmatch(r"/repos/[^/]+/[^/]+/issues", path.path):
             with LOCK:

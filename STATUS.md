@@ -1,6 +1,6 @@
 # MaxOS: status
 
-Last updated: 27 December 2026, 15:50. Updated at every milestone, so that a new session can continue from here.
+Last updated: 27 December 2026, 18:30. Updated at every milestone, so that a new session can continue from here.
 
 ## Right now: 1.0 is built, tested and on its way to GitHub
 
@@ -19,8 +19,14 @@ folders in some zip files, and technical addresses such as `trash:///` in Files.
 
 Next:
 1. **Publishing.** The owner said yes on 27 December. The source goes to the public repository `maxvibecode/MaxOS` with
-   `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). The first run there has to be watched, because nothing
-   ran at GitHub before. An ISO built before that day doesn't know the address and gets only Debian's updates.
+   `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). An ISO built before that day doesn't know the
+   address and gets only Debian's updates. The key and the source are there. The first runs stopped at differences between GitHub's
+   machines and this one, all corrected (`git log`). **The run of 18:31 has all corrections. Nothing is published yet.**
+   - The owner's account got a new name that day (before: another one, still in the history). The daily run now adopts a new name by itself.
+   - A run saves its own commit on `main` before it publishes. So nothing should be sent to `main` in that time, and
+     **`.github/workflows` must not change while a run is about to publish**.
+   - The whole pipeline can be rehearsed here in an empty Debian container before sending it. The tests need `MAXOS_SLOW=3` there as
+     well, because GitHub's machines have it.
 2. A first start on a real computer, from a real USB drive.
 3. The Windows machine with a real Windows, as soon as there is a Windows ISO.
 

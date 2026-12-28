@@ -59,7 +59,7 @@ def ask(method, address, body=None, kind="application/json", tries=5):
         if size is not None:
             request.add_header("Content-Length", str(size))
         try:
-            with urllib.request.urlopen(request, timeout=900) as answer:
+            with urllib.request.urlopen(request, timeout=60 if size is None else 900) as answer:
                 text = answer.read()
                 return json.loads(text) if text else {}
         except urllib.error.HTTPError as error:
@@ -203,11 +203,21 @@ def sign(path, target):
 def upload(release, path, name):
     say(f"  {name}  {os.path.getsize(path) >> 10} KB")
     address = release["upload_url"].split("{")[0] + "?name=" + urllib.parse.quote(name)
-    for asset in release.get("assets", []):
-        if asset["name"] == name:
-            ask("DELETE", f"/releases/assets/{asset['id']}")
-    with open(path, "rb") as f:
-        answer = ask("POST", address, f, "application/octet-stream")
+    for attempt in range(5):
+        # What broke off halfway stays at GitHub under the same name, and a second file with that name would be refused
+        there = release if not attempt else ask("GET", f"/releases/{release['id']}") or {}
+        for asset in there.get("assets", []):
+            if asset["name"] == name:
+                ask("DELETE", f"/releases/assets/{asset['id']}")
+        try:
+            with open(path, "rb") as f:
+                answer = ask("POST", address, f, "application/octet-stream", tries=1)
+            break
+        except SystemExit as error:
+            if attempt == 4:
+                raise
+            say(f"  {error}. Once more")
+            time.sleep(3 * 2 ** attempt)
     if answer["name"] != name or answer["size"] != os.path.getsize(path):
         raise SystemExit(f"GitHub stored {name} differently: {answer['name']}, {answer['size']} bytes")
 
