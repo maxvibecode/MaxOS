@@ -4,6 +4,8 @@ ConditionKernelCommandLine=!boot=live
 OnFailure=maxos-update-repair.service
 Wants=network-online.target
 After=network-online.target
+# After a failed start that one notes which part was to blame, and only then it is clear what to leave out
+After=maxos-update-finish.service
 
 [Service]
 Type=oneshot

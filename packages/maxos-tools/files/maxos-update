@@ -506,6 +506,7 @@ def automatic(by_hand):
     if reason := hindrance("look", by_hand):
         return tell(waiting=reason)
     maxos_apt.mend()
+    went_on()
     before, ready = s["stage"], s.get("plan") or {}
     found = look(by_hand)
     if before == "ready":
@@ -566,15 +567,35 @@ def here(plan):
     name = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     tell(stage="preparing", id=name, part=0, text="Installing", plan=plan)
     write(PACKAGES + "/plan.json", json.dumps(plan))
+    write(ROOM + "/here.json", json.dumps({"id": name, "packages": short(plan)}))
     env = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C.UTF-8", "MAXOS_NO_POINT=1"]
     try:
         work([*env, WORK, "install", PACKAGES + "/plan.json"])
     except Problem as error:
         ok(*env, "dpkg", "--configure", "-a")
+        os.remove(ROOM + "/here.json")
         return failed(plan, "failed", str(error))
     remember({"id": name, "time": now(), "result": "installed", "packages": short(plan), "drivers": []})
+    os.remove(ROOM + "/here.json")
     clean()
     return tell(stage="idle", part=0, text="", restart=read("/proc/sys/kernel/random/boot_id"), news={"kind": "installed", "id": name, "time": now()})
+
+
+def went_on():
+    """The power went off during that, and dpkg has finished what was unpacked already. If that was everything, no update is
+    left that would tell people about it, so this does."""
+    last = load(ROOM + "/here.json", {})
+    if not last:
+        return
+    said = subprocess.run(["dpkg-query", "-W", "-f", "${Package}|${db:Status-Status}|${Version}\n", *(p["name"] for p in last["packages"])], capture_output=True, text=True, check=False).stdout
+    there = {name: (status, version) for name, status, version in (line.split("|") for line in said.splitlines())}
+    if {status for status, _ in there.values()} & {"unpacked", "half-installed", "half-configured", "triggers-awaited", "triggers-pending"}:
+        return  # it needs a server for the rest, so the next run looks again
+    done = [p for p in last["packages"] if there.get(p["name"]) == ("installed", p["new"])]
+    if done and last["id"] not in {e.get("id") for e in history()}:
+        remember({"id": last["id"], "time": now(), "result": "installed", "packages": done, "drivers": []})
+        tell(restart=read("/proc/sys/kernel/random/boot_id"), news={"kind": "installed", "id": last["id"], "time": now()})
+    os.remove(ROOM + "/here.json")
 
 
 def clean():

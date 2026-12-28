@@ -21,7 +21,10 @@ Next:
 1. **Publishing.** The owner said yes on 27 December. The source goes to the public repository `maxvibecode/MaxOS` with
    `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). An ISO built before that day doesn't know the
    address and gets only Debian's updates. The key and the source are there. The first runs stopped at differences between GitHub's
-   machines and this one, all corrected (`git log`). **The run of 18:31 has all corrections. Nothing is published yet.**
+   machines and this one, all corrected (`git log`). The run of 19:27 built everything, and its update tests
+   found two real faults that only show on slow computers: after a power cut an update could be missing in the history (disks without
+   snapshots), and the search for updates did not wait for the note about a failed start. Both are corrected. **The run of 22:10 has
+   them. Nothing is published yet.**
    - The owner's account got a new name that day (before: another one, still in the history). The daily run now adopts a new name by itself.
    - A run saves its own commit on `main` before it publishes. So nothing should be sent to `main` in that time, and
      **`.github/workflows` must not change while a run is about to publish**.

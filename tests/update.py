@@ -893,6 +893,19 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
         self.sh("maxos-update at-once", timeout=300)
         size = int(self.sh("cat /var/lib/apt/lists/*_Packages | wc -c") or 0)
         self.check("Lists that were lost are loaded again", size > 20 << 20 and not self.state().get("problem"), (size, self.state()))
+        # The power goes off later: all files are in place, and only the last step of a package is missing
+        last = self.history()[0]["id"]
+        self.good_release(THIRD)
+        self.hub.package("maxos-wineapps", THIRD, lambda f: write(f + "/DEBIAN/postinst", "#!/bin/sh\n[ -e /root/late ] || { touch /root/late; sync; sleep 60; }\n", 0o755))
+        self.publish(THIRD, version=self.hub.number(1))
+        self.vm.run("(setsid maxos-update at-once > /dev/null 2>&1 &)", timeout=10)
+        self.until("The last step of the installation", lambda: self.sh("ls /root/late 2>/dev/null"), 150, 0.1)
+        self.cut()
+        self.up()
+        self.until("The end of the installation after the second power cut", lambda: self.state().get("stage") == "idle" and self.history()[0]["id"] != last, 200, 1)
+        named = {p["name"] for p in self.history()[0]["packages"]}
+        self.check("Then it is finished as well, and the history has it", self.history()[0]["result"] == "installed" and {"maxos-base", "maxos-wineapps"} <= named and self.version("maxos-wineapps") == self.hub.full(THIRD), self.history()[0])
+        self.check("It says again that a restart is needed", (self.state().get("restart") or "").strip() == self.boot_id(), self.state())
 
     def apps(self):
         """Older versions of apps from Flathub, of an AppImage and of a Windows program are renewed while nobody asks for it"""
