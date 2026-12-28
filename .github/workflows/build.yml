@@ -94,6 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
+      MAXOS_SLOW: 3 # these machines are slower than the one the time limits were made on
       MAXOS_BUILD: ${{ needs.look.outputs.number }}
     steps:
       - run: eval "$SOURCE"

@@ -23,6 +23,8 @@ jobs:
         channel: [stable, testing]
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    env:
+      MAXOS_SLOW: 3 # these machines are slower than the one the time limits were made on
     steps:
       - run: eval "$SOURCE"
       - run: bash tools/ci.sh outside watch ${{ matrix.channel }}

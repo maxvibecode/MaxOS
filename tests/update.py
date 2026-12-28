@@ -248,6 +248,12 @@ class Update(Scenario):
     def history(self):
         return json.loads(self.sh("cat /var/lib/maxos/updates/history.json 2>/dev/null || echo '[]'") or "[]")
 
+    def looked(self):
+        """The state after one more look. When the timer's own is just running, that one counts."""
+        self.sh("maxos-update at-once", timeout=110)
+        self.until("The end of the look", lambda: self.state().get("stage") != "looking", 90, 0.5)
+        return self.state()
+
     def stage(self, wanted, timeout=100):
         def there():
             s = self.state()
@@ -622,6 +628,7 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
     def power(self):
         """The power goes off while an app is installed, while the update loads, while it installs into the copy, while it exchanges the system and on the way back"""
         self.sh("sed -i 's/loglevel=3/loglevel=7 console=ttyS0 console=tty0/' /etc/default/grub.d/*.cfg && update-grub")
+        self.sh("systemctl disable maxos-update.timer; sync")  # after the first power cut, nothing may look before there is something to find
         slow = "#!/bin/sh\n[ -e /root/second ] || { touch /root/second; sync; sleep 60; }\n"
         self.vm.push(self.hub.package("maxos-usb-maker", "app", lambda f: write(f + "/DEBIAN/postinst", slow, 0o755), {"Depends": None}, version="9.9"), "/root/app.deb")
         self.vm.run("(setsid dpkg -i /root/app.deb > /dev/null 2>&1 &)", timeout=10)
@@ -631,8 +638,9 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
         self.check("A power cut left a half-installed app", "maxos-usb-maker" in self.sh("dpkg --audit"), self.sh("dpkg --audit"))
         self.good_release()
         self.hub.package("maxos-wineapps", SECOND, lambda f: write(f + "/usr/share/maxos/big", os.urandom(6 << 20).hex()))
-        self.publish(SECOND, version=self.hub.number(1))
         self.hub.knob("slow", 1500)
+        self.sh("systemctl enable maxos-update.timer; sync")
+        self.publish(SECOND, version=self.hub.number(1))
         self.until("The download", lambda: self.state().get("stage") == "downloading" and self.state().get("part", 0) > 0.25, 90, 0.2)
         self.sh("sync")  # the disk writes twice a minute, and this download only takes a few seconds
         self.cut()
@@ -691,12 +699,11 @@ echo "{\\"computer\\": {\\"secure_boot\\": false}, \\"devices\\": [{\\"offer\\":
         self.check("A download that broke off goes on where it was", any(int(n) > 1 << 20 for n in ranges), ranges)
         self.hub.knob("off", 1)
         self.good_release(THIRD)
-        self.sh("maxos-update at-once", timeout=110)
-        s = self.state()
+        s = self.looked()
         self.check("Without a connection to MaxOS's server the prepared update stays", s["stage"] == "ready" and s.get("unreached"), s)
         self.vm.run("nmcli networking off", timeout=10)
-        self.sh("maxos-update at-once", timeout=110)
-        self.check("Without internet as well", self.state()["stage"] == "ready" and self.state()["waiting"] == "offline", self.state())
+        s = self.looked()
+        self.check("Without internet as well", s["stage"] == "ready" and s["waiting"] == "offline", s)
         self.sh("nmcli networking on")
         self.restart()
         self.enter()

@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 355
     env:
       MAXOS_CODENAME: ${{ needs.look.outputs.codename }}
+      MAXOS_SLOW: 3 # these machines are slower than the one the time limits were made on
     steps:
       - run: eval "$SOURCE"
       - name: Room on this machine of GitHub's
