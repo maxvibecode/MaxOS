@@ -1,6 +1,6 @@
 # Upstream sources used by the MaxOS build: NAME URL SHA256
 # Everything else comes from the signed Debian repositories.
-wlroots   https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.3/wlroots-0.20.3.tar.gz 5824878b5fde4092656406ff9aa95057329ad4ab62b8e3b346e7afbe6137379f
+wlroots   https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.3/downloads/wlroots-0.20.3.tar.gz 461111b1642392c274d09b661147ed53e71e557c096ff63c9ff1ee1831b9fb62
 scenefx   https://github.com/wlrfx/scenefx/archive/refs/tags/0.5.tar.gz 0fa8ecca0e310f813efd052624c5ed7d9153d6a0fdead5cc957d34c07f9a86c6
 labwc     https://github.com/labwc/labwc/archive/refs/tags/0.20.3.tar.gz 1e70a5b74f149c5b47da76063dbdf967c44b2d7b6e94d3fdf65f70fc252f65c9
 libdrm    https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95

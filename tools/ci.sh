@@ -79,6 +79,19 @@ outside)
 packages)
 	ready
 	python3 tests/pipeline.py
+	# "kept" goes from one run to the next: packages that were built, but not published because something after them failed
+	mkdir -p kept/repo kept/downloads /var/cache/maxos/downloads
+	cp -a kept/repo/. "$work/repo/"
+	cp -a kept/downloads/. /var/cache/maxos/downloads/
+	keep() {
+		rm -rf kept/repo kept/downloads
+		mkdir -p kept/downloads
+		cp -a "$work/repo" kept/repo
+		grep -v '^#' build/sources.list | while read -r name url _; do
+			if [ -n "$name" ]; then cp -a "/var/cache/maxos/downloads/$name-$(basename "$url")" kept/downloads/ 2>/dev/null || true; fi
+		done
+	}
+	trap keep EXIT
 	python3 tools/pipeline.py reuse
 	JOBS=$threads bash build/mkpkg.sh
 	;;

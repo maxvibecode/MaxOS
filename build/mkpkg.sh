@@ -170,6 +170,11 @@ if [ "$hashes" = yes ]; then
 	for name in "${names[@]}"; do echo "$name $(source_hash "$name")"; done
 	exit
 fi
+# Everything from other servers comes first: one that is down shows within a minute then, not after an hour of building
+for name in "${names[@]}"; do
+	if [ "$(cat "$REPO/.stamps/$name" 2>/dev/null)" = "$(source_hash "$name")" ]; then continue; fi
+	for source in $(sed -n 's/^# sources: //p' "$SRC/packages/$name/package.sh" | tr -d '\r'); do fetch "$source" >/dev/null; done
+done
 for name in "${names[@]}"; do build_one "$name"; done
 
 (

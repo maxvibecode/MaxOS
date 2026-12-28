@@ -24,23 +24,32 @@ say() { printf '%s==>%s [%3ds] %s\n' "$_b" "$_n" "$SECONDS" "$*"; }
 die() { printf '%serror:%s %s\n' "$_r" "$_n" "$*" >&2; exit 1; }
 need_root() { [ "$(id -u)" = 0 ] || die "this step needs root"; }
 
+has_sum() { [ -e "$2" ] && echo "$1  $2" | sha256sum -c --status -; }
+_place=${GITHUB_REPOSITORY:-$(sed -n 's/^Repository=//p' "$MAXOS_RELEASE/distribution.conf" | tr -d '[:space:]')}
+KEPT=${_place:+${GITHUB_SERVER_URL:-https://github.com}/$_place/releases/download/sources}
+
 # fetch NAME: download a source pinned in build/sources.list, check its SHA-256
 # and print the path of the verified file.
 fetch() {
-	local name=$1 url sum file
+	local name=$1 url sum file from
 	read -r _ url sum < <(grep -E "^$name[[:space:]]" "$SRC/build/sources.list") ||
 		die "no source called '$name' in build/sources.list"
 	sum=${sum%$'\r'}
 	file=$CACHE/downloads/$name-$(basename "$url")
-	if [ ! -e "$file" ]; then
-		curl -fsSL --retry 5 --retry-delay 3 -o "$file.part" "$url" ||
-			die "could not download $url"
+	if ! has_sum "$sum" "$file"; then
+		# A server can be down, or send something else under the same name for a while. Then it is asked again,
+		# and at last the copy counts that MaxOS keeps of what it is built from.
+		for from in "$url" "$url" ${KEPT:+"$KEPT/$sum"} "$url"; do
+			rm -f "$file.part"
+			if curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 20 --speed-limit 500 --speed-time 60 -o "$file.part" "$from"; then
+				if has_sum "$sum" "$file.part"; then break; fi
+				echo "$from is not the file with the checksum $sum" >&2
+			fi
+			sleep 4
+		done
+		has_sum "$sum" "$file.part" || die "could not download $url with the right checksum"
 		mv "$file.part" "$file"
 	fi
-	echo "$sum  $file" | sha256sum -c --quiet - >&2 || {
-		mv "$file" "$file.bad"
-		die "checksum mismatch for $url"
-	}
 	echo "$file"
 }
 

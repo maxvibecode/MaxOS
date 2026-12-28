@@ -105,7 +105,7 @@ def gitlab_tags(host, project, pattern):
     for tag in json.loads(get(f"https://{host}/api/v4/projects/{project.replace('/', '%2F')}/repository/tags?per_page=60")):
         if match := re.fullmatch(pattern, tag["name"]):
             name = project.split("/")[1]
-            found.append((match[1], f"https://{host}/{project}/-/archive/{tag['name']}/{name}-{tag['name']}.tar.gz", iso(tag["commit"]["committed_date"]), ""))
+            found.append((match[1], f"https://{host}/{project}/-/releases/{tag['name']}/downloads/{name}-{tag['name']}.tar.gz", iso(tag["commit"]["committed_date"]), ""))
     return found
 
 

@@ -156,7 +156,7 @@ def look(args):
             try:
                 upstream.write([one])
                 changes.append(one)
-            except SystemExit as error:  # a wrong checksum or signature: this one stays as it is
+            except (SystemExit, OSError) as error:  # a wrong checksum or signature, or the file is not there: this one stays as it is
                 issue(f"{one['name']} {one['new']} could not be verified", str(error))
         for one in ahead:
             issue(f"{one['name']} {one['new']} needs the changes of MaxOS", f"MaxOS uses {one['name']} {one['old']} with changes of its own (packages/maxos-wm/patches). {one['new']} is a new series, so somebody has to carry the changes over. Until then MaxOS stays with {one['old']}.")
