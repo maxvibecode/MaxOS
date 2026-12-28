@@ -62,7 +62,7 @@ such a change; Windows brings them itself.
 - `pipeline.py look` asks Wine, DXVK, VKD3D-Proton, labwc, PowerShell and the others for new finished versions that are at least five days old, and checks their signatures. When something is new, or the source has changed, it makes the next version.
 - NVIDIA's driver for older cards is looked up in the same way. apt no longer accepts the key of that archive, because it was certified with SHA-1, and MaxOS makes no exception to that rule. Instead, `upstream.py` checks the archive's own signature and writes the checksums of all files into `nvidia-580.list`, which reaches the computers inside a signed package.
 - Changed packages are built, and the others are taken from the last release.
-- `ci.sh install`, `update`, `last` and `measure` install the ISO in ten ways, break updates on purpose, update the last published version, and measure memory and start. When MaxOS needs clearly more memory or time than the last version, it is not published.
+- `ci.sh install`, `update`, `last` and `measure` install the ISO in eleven ways, break updates on purpose, update the last published version, and measure memory and start. When MaxOS needs clearly more memory or time than the last version, it is not published.
 - It is signed and goes into the testing channel. The versions, notes and measurements go back into the source.
 
 **Watch** (every day)

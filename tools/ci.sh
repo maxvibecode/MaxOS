@@ -108,7 +108,7 @@ image)
 	;;
 install)
 	ready testing
-	python3 tests/run.py "$(iso)" secureboot bios beside beside-bios asleep bitlocker small --jobs "$together"
+	python3 tests/run.py "$(iso)" secureboot bios beside two-drives beside-bios asleep bitlocker small --jobs "$together"
 	;;
 update)
 	ready testing

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Turns an empty disk of a test machine into one that looks like Windows is on it.
 # Runs inside the live system of a virtual machine and refuses to work anywhere else.
-#   windows-disk.sh /dev/vda gpt|mbr [asleep|bitlocker] [EFI-PROGRAM]
+#   windows-disk.sh /dev/vda gpt|mbr|away [asleep|bitlocker] [EFI-PROGRAM]
+# "away": the start files of Windows are on another drive, /dev/vdb, together with games and a Linux
 set -eu
 disk=$1 table=$2 state=${3:-} program=${4:-}
 [ -d /run/live/medium ] && systemd-detect-virt --quiet --vm || { echo "Only for test machines" >&2; exit 1; }
@@ -24,6 +25,38 @@ if [ "$table" = gpt ]; then
 	echo BCD > /tmp/w/EFI/Microsoft/Boot/BCD
 	umount /tmp/w
 	windows=${disk}3 recovery=${disk}4
+elif [ "$table" = away ]; then
+	other=/dev/vdb
+	[ -z "$(lsblk -nro FSTYPE "$other" | tr -d '\n')" ] || { echo "$other is not empty" >&2; exit 1; }
+	sfdisk -q "$disk" <<-END
+		label: gpt
+		size=16M, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, name="Microsoft reserved partition"
+		size=$(($(blockdev --getsize64 "$disk") / 1048576 - 900))M, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Basic data partition"
+		type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, attrs="RequiredPartition GUID:63"
+	END
+	sfdisk -q "$other" <<-END
+		label: gpt
+		size=100M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI system partition"
+		size=16M, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, name="Microsoft reserved partition"
+		size=12G, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Basic data partition"
+		size=300M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI"
+		type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+	END
+	udevadm settle
+	mkfs.vfat -F32 "${other}1" >/dev/null
+	mkfs.ntfs -Q -q -L Games "${other}3"
+	mkfs.vfat -F32 "${other}4" >/dev/null
+	mkfs.btrfs -q "${other}5"
+	mkdir -p /tmp/w && mount "${other}1" /tmp/w
+	mkdir -p /tmp/w/EFI/Microsoft/Boot
+	echo test > /tmp/w/EFI/Microsoft/Boot/bootmgfw.efi
+	echo BCD > /tmp/w/EFI/Microsoft/Boot/BCD
+	umount /tmp/w
+	mount "${other}5" /tmp/w
+	btrfs -q subvolume create /tmp/w/@
+	mkdir /tmp/w/@/etc && echo 'PRETTY_NAME="Another Linux"' > /tmp/w/@/etc/os-release
+	umount /tmp/w
+	windows=${disk}2 recovery=${disk}3
 else
 	sfdisk -q "$disk" <<-END
 		label: dos

@@ -44,6 +44,7 @@ class Scenario:
         self.checks, self.numbers, self.vm = [], {}, None
         self.options = SCENARIOS[name]
         self.disk = f"{WORK}/{name}.qcow2"
+        self.second = [f"{WORK}/{name}-2.qcow2"] if self.options.get("second") else []
         self.last = ""
 
     # --- small helpers ---
@@ -89,12 +90,14 @@ class Scenario:
         wait(0.25)
 
     def start(self, **more):
-        self.vm = VM(f"test-{self.name}", disk=self.disk, firmware=self.options["firmware"], memory=self.options.get("memory", 4096), workdir=f"{WORK}/{self.name}", **more)
+        self.vm = VM(f"test-{self.name}", disk=self.disk, extra_disks=self.second, firmware=self.options["firmware"], memory=self.options.get("memory", 4096), workdir=f"{WORK}/{self.name}", **more)
         self.vm.start()
 
     # --- the parts ---
     def install(self):
         make_disk(self.disk, self.options.get("size", "25G"))
+        for disk in self.second:
+            make_disk(disk, self.options["second"])
         shutil.rmtree(f"{WORK}/{self.name}", ignore_errors=True)
         self.start(iso=self.iso, iso_as=self.options.get("iso_as", "cdrom"), network=not self.options.get("offline"), extra=["-no-reboot"])
         self.start_menu("1-usb-menu")
@@ -113,6 +116,13 @@ class Scenario:
             code, out, err = self.vm.run(f"/tmp/{script} /dev/vda {self.options.get('windows', '')}", timeout=120)
             if code:
                 raise Failed("The disk with another system could not be made: " + out + err)
+        if self.second:
+            self.other = self.sh(OTHER)
+            wish = json.dumps({"mode": "erase", "disk": "/dev/vdb", "computer": "test", "user": {"name": "alex", "full": "", "password": PASSWORD}})
+            facts = json.loads(self.sh(f"echo '{wish}' | maxos-install explain -").splitlines()[-1])
+            self.check("Erasing the drive that Windows starts from comes with a warning", [w["other"] for w in facts.get("stops", [])] == [True], facts)
+            lost = [w["title"] for w in facts.get("lost", [])]
+            self.check("A Linux on Btrfs is called by its name", "Another Linux" in lost and "Games" in lost, lost)
         self.vm.key("ret")  # "Install MaxOS" is chosen beforehand
         self.page("InstLanguage")
         self.shot("3-language")
@@ -246,6 +256,10 @@ class Scenario:
             state = self.sh(f"mkdir -p /tmp/w && mount -t ntfs-3g -o ro {place} /tmp/w && cd /tmp/w && sha256sum -c Users/Alex/sums; cd /; umount /tmp/w; grep -c 'id other-Windows' /boot/grub/grub.cfg")
             self.check("The files of Windows are intact after making it smaller", state.count(": OK") == 2, state)
             self.check("The boot menu offers Windows", state.endswith("1"), state)
+        if self.second:
+            self.check("The other drive is as it was", self.other and self.sh(OTHER) == self.other, self.sh("lsblk -no NAME,SIZE,FSTYPE /dev/vdb"))
+            state = self.sh("ls /boot/efi >/dev/null; findmnt -no SOURCE -t vfat /boot/efi")
+            self.check("MaxOS starts from its own drive", state.startswith("/dev/vda"), state)
         if self.options.get("linux"):
             state = self.sh("cat /home/alex/Documents/letter.txt; stat -c %U /home/alex/Documents/letter.txt; findmnt -no SOURCE,FSTYPE /home; findmnt -no FSTYPE /; lsblk -nro PARTTYPENAME /dev/vda | grep -c EFI")
             self.check("The partition with personal files is kept and used", state.split() == ["My", "letter", "alex", "/dev/vda3", "ext4", "ext4", "1"], state)
@@ -358,16 +372,20 @@ class Scenario:
                 self.vm.kill()
         good = all(c["ok"] for c in self.checks)
         if good and not self.args.keep:
-            os.remove(self.disk)
+            for disk in (self.disk, *self.second):
+                os.remove(disk)
         self.say(f"{'PASSED' if good else 'FAILED'} in {time.time() - began:.0f} s")
         return {"scenario": self.name, "about": self.options["about"], "ok": good, "seconds": round(time.time() - began), "checks": self.checks, "numbers": self.numbers, "error": error}
 
+
+OTHER = "sfdisk -d /dev/vdb; sha256sum /dev/vdb1 /dev/vdb4"  # whether another drive has changed
 
 SCENARIOS = {
     "secureboot": {"about": "UEFI with Secure Boot on, whole drive, then undoing a broken update", "firmware": "secureboot", "restore": True},
     "bios": {"about": "BIOS, whole drive, without internet", "firmware": "bios", "offline": True},
     "encrypted": {"about": "UEFI, whole drive with encryption and a German keyboard, from a USB drive; then the hundred commands", "firmware": "uefi", "iso_as": "usb", "answers": {"encrypt": True, "passphrase": PASSPHRASE, "keyboard": "de"}, "commands": True},
     "beside": {"about": "UEFI, beside Windows", "firmware": "uefi", "size": "60G", "windows": "gpt"},
+    "two-drives": {"about": "UEFI with Secure Boot on, beside Windows whose start files are on another drive", "firmware": "secureboot", "size": "60G", "windows": "away", "second": "24G"},
     "beside-bios": {"about": "BIOS, beside Windows on an old partition table", "firmware": "bios", "size": "60G", "windows": "mbr"},
     "by-hand": {"about": "UEFI, disk set up by hand: replaces an older Linux, keeps its personal files, ext4", "firmware": "uefi", "size": "50G", "linux": True, "erases": True,
                 "answers": {"mode": "manual", "replace": "/dev/vda2", "home": "/dev/vda3", "efi": "/dev/vda1", "filesystem": "ext4"}},

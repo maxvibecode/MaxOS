@@ -101,9 +101,9 @@ def live_disk():
 
 def look_inside(path, kind):
     """What a partition holds: used bytes, system and people. Reads only."""
-    options = {"ext4": "ro,noload", "ext3": "ro,noload", "ext2": "ro", "ntfs": "ro", "btrfs": "ro,nologreplay", "xfs": "ro,norecovery",
+    options = {"ext4": "ro,noload", "ext3": "ro,noload", "ext2": "ro", "ntfs": "ro", "btrfs": "ro,rescue=nologreplay", "xfs": "ro,norecovery",
                "vfat": "ro", "exfat": "ro", "f2fs": "ro,norecovery"}.get(kind)
-    found = {"used": None, "system": "", "people": [], "asleep": False}
+    found = {"used": None, "system": "", "people": [], "asleep": False, "starts": ""}
     if options is None:
         return found
     folder = tempfile.mkdtemp(prefix="maxos-look-", dir="/run")
@@ -117,6 +117,8 @@ def look_inside(path, kind):
             # Fast startup and hibernation leave open files in this one. The tools for NTFS
             # find out only when they are about to write.
             found["asleep"] = kind == "ntfs" and first_bytes(f"{folder}/hiberfil.sys", 4).lower() == b"hibr"
+            if any(all(os.path.isfile(f"{folder}/{name}") for name in names) for names in (("EFI/Microsoft/Boot/bootmgfw.efi",), ("bootmgr", "Boot/BCD"))):
+                found["starts"] = "Windows"
             if os.path.isdir(f"{folder}/Windows/System32"):
                 found["system"] = windows_name(f"{folder}/Windows/System32/ntoskrnl.exe")
                 found["people"] = [p for p in sorted(os.listdir(f"{folder}/Users")) if os.path.isdir(f"{folder}/Users/{p}") and p not in
@@ -340,6 +342,7 @@ class Plan:
         self.wish = wish
         self.mode = wish.get("mode")
         everything = {d["path"]: d for d in disks()}
+        self.all = list(everything.values())
         self.disk = everything.get(wish.get("disk", ""))
         if not self.disk:
             raise Problem("The chosen drive is not connected any more.")
@@ -467,6 +470,14 @@ class Plan:
         if not os.path.exists(f"/usr/share/zoneinfo/{self.wish.get('timezone', 'Etc/UTC')}"):
             raise Problem("This time zone does not exist.")
 
+    def stops(self):
+        """Every Windows that stays, but whose only start files go. They are often on another drive than Windows itself."""
+        stay = [(d, p) for d in self.all for p in d["partitions"] if d is not self.disk or p["path"] not in self.remove]
+        if not any(self.parts[p].get("starts") for p in self.remove) or any(p.get("starts") and not d["usb"] for d, p in stay):
+            return []
+        found = [(d, p) for d, p in stay if p["system"].startswith("Windows")] or [(d, p) for d, p in stay if p["fs"] == "BitLocker"]
+        return [{"title": p["title"], "disk": d["name"], "other": d is not self.disk} for d, p in found]
+
     def explain(self):
         """The truth about a plan, for the last question before it starts."""
         def words(p):
@@ -482,7 +493,7 @@ class Plan:
         gone = {p["path"] for p in lost}
         kept = [words(p) for p in self.disk["partitions"] if p["path"] not in gone]
         name = f"{self.disk['name']} ({self.disk['sizeText']}, {self.disk['path']})"
-        return {"disk": name, "path": self.disk["path"], "lost": lost, "kept": kept, "everything": self.mode == "erase", "space": self.region[1],
+        return {"disk": name, "path": self.disk["path"], "lost": lost, "kept": kept, "everything": self.mode == "erase", "space": self.region[1], "stops": self.stops(),
                 "shrink": {"title": self.shrink[0]["title"], "from": self.shrink[0]["size"], "to": self.shrink[1]} if self.shrink else None,
                 "encrypted": bool(self.wish.get("encrypt")), "besides": any(p["system"] for p in kept)}
 

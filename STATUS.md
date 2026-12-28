@@ -30,8 +30,10 @@ Next:
    Checked from the public address: the signature, all 17 packages, the ISO, installations with Secure Boot and with BIOS, the USB
    Maker for Windows (practice mode, exact copy), and a computer that updated itself from Debian's servers and from GitHub. `out/` has
    the published ISO now. One check failed there: the App Store had no picks, because Flathub's list for a new week is empty at first.
-   The store shows last week's then, and the check allows it. That goes out with the next version, first in the testing channel and
-   after three days to everybody. In the build environment (`export HOME=/root GH_REPO=maxvibecode/MaxOS`):
+   The store shows last week's then, and the check allows it. The next version also has two repairs of the installer: it warns when the
+   drive to be erased holds the start files of a Windows on another drive, and it reads Btrfs drives again (Linux 7.3 refuses the
+   option `nologreplay`), so a Linux on one is called by its name. The new scenario `two-drives` of `tests/run.py` covers both. It
+   goes out first in the testing channel and after three days to everybody. In the build environment (`export HOME=/root GH_REPO=maxvibecode/MaxOS`):
    - `bash /root/run.sh RUN` follows a run; `gh run rerun RUN --failed` repeats only what failed.
    - `bash /root/online2.sh files`, then `install` and `updates` check what is online, like any user would get it.
    Helper scripts are in `/root/*.sh` and `/root/helpers` of the build environment.
