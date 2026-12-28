@@ -18,7 +18,7 @@ An agent that had not built MaxOS tested the candidate of 09:36 and found 15 thi
 folders in some zip files, and technical addresses such as `trash:///` in Files. **There was no second independent test after that.**
 
 Next:
-1. **Publishing.** The owner said yes on 27 December. The source goes to the public repository `maxmaloney/MaxOS` with
+1. **Publishing.** The owner said yes on 27 December. The source goes to the public repository `maxvibecode/MaxOS` with
    `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). The first run there has to be watched, because nothing
    ran at GitHub before. An ISO built before that day doesn't know the address and gets only Debian's updates.
 2. A first start on a real computer, from a real USB drive.
