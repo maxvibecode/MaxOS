@@ -24,9 +24,10 @@ source_hash() { # NAME
 	local src=$SRC/packages/$1 wanted shared
 	(
 		cd "$src"
-		find . -type f ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum
+		find . -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
 		for shared in $(sed -n 's/^# shares: //p' package.sh | tr -d '\r'); do
-			find "$SRC/$shared" -type f -print0 | sort -z | xargs -0 sha256sum
+			# The names without the folder of the source, because GitHub's steps work in different folders
+			(cd "$SRC" && find "$shared" -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
 		done
 		wanted=$(sed -n 's/^# sources: //p' package.sh | tr -d '\r' | tr ' ' '|')
 		if [ -n "$wanted" ]; then grep -E "^($wanted)[[:space:]]" "$SRC/build/sources.list"; fi

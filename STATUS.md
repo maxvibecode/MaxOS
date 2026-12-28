@@ -12,7 +12,10 @@ after the restart (`ci.sh watch testing`). The nightly check now proves that for
 1.0.1 repairs three things: the installer warns when the drive to be erased holds the start files of a Windows on another drive; it
 reads Btrfs drives again (Linux 7.3 refuses the option `nologreplay`), so a Linux on one is called by its name; and the App Store
 shows last week's picks while Flathub's list for a new week is empty. It was also the first version in which only the changed
-packages were built anew. That uncovered a mistake in the test `rehearsal`, which would have stopped every later version.
+packages were built anew. That uncovered a mistake in the test `rehearsal`, which would have stopped every later version, and
+two in the pipeline: seven packages counted as changed every day, because their fingerprint contained the folder of the source, and
+every new version started the three days of testing anew. Together, nothing would ever have reached everybody. All are corrected, each
+with a test. Because the build script changed, all 17 packages are built once more.
 **Not seen yet:** a run that the clock starts (Build daily at 03:23 UTC, Watch at 06:47 UTC), and 1.0.1 going to everybody.
 
 **`out/MaxOS-1.0.0-amd64.iso` is the published ISO** (SHA-256 `f59e327c...`). The tests before publishing ran on the one built here on

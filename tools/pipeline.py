@@ -149,8 +149,15 @@ def look(args):
     stable_version = newest(entries, major)[0]
     version, build = newest(everything, major)
 
+    # Newer parts from others wait while a version is on its way to everybody. Each of them would start
+    # its three days anew, and in busy weeks nothing would ever arrive. When it still isn't there a day
+    # later, something is wrong with it, and a newer one may be the cure.
+    age = publish.waiting()
+    patient = age is not None and age < args.patience
+    if patient:
+        summary(f"MaxOS {version} has been in the testing channel for {age:.1f} days. Newer parts from others come after it is with everybody.")
     changes = []
-    if not args.no_upstream:
+    if not args.no_upstream and not patient:
         new, ahead, failed = upstream.look(days=args.days)
         for one in new:
             try:
@@ -374,6 +381,7 @@ def main():
     s = sub.add_parser("look")
     s.add_argument("--force", action="store_true")
     s.add_argument("--no-upstream", action="store_true")
+    s.add_argument("--patience", type=float, default=4, help="for how many days a version in the testing channel is not replaced by one that only has newer parts from others")
     s.add_argument("--days", type=float, default=5)
     s.add_argument("--build")
     s.set_defaults(run=look)

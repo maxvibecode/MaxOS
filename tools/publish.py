@@ -272,6 +272,14 @@ def testing(entries, uploads, extra, tag, text, folder):
         upload(release, path, name)
 
 
+def waiting():
+    """For how many days the testing channel has had something that not everybody has yet"""
+    release, entries = published("testing")
+    if not entries or {n: e["SHA256"] for n, e in entries.items()} == {n: e["SHA256"] for n, e in published("stable")[1].items()}:
+        return None
+    return (time.time() - email.utils.parsedate_to_datetime(release["Date"].replace("UTC", "GMT")).timestamp()) / 86400
+
+
 def main(words=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("packages", nargs="?")
@@ -295,10 +303,10 @@ def main(words=None):
         _, now = published("stable")
         if args.promote:
             release, entries = published("testing")
-            if not entries or {n: e["SHA256"] for n, e in entries.items()} == {n: e["SHA256"] for n, e in now.items()}:
+            age = waiting()
+            if age is None:
                 say("The testing channel has nothing new.")
                 return None
-            age = (time.time() - email.utils.parsedate_to_datetime(release["Date"].replace("UTC", "GMT")).timestamp()) / 86400
             if age < args.days:
                 say(f"The testing channel is {age:.1f} days old and becomes stable after {args.days:g} days.")
                 return None

@@ -42,9 +42,10 @@ def small_source(folder):
     for name in ("build", "tools", "release", "image", "packages/maxos-release", ".github"):
         shutil.copytree(f"{SOURCE}/{name}", f"{folder}/{name}")
     write(folder + "/VERSION", "1.0.0\n")
-    for name, source in (("maxos-one", ""), ("maxos-two", "# sources: dxvk\n")):
+    for name, source in (("maxos-one", ""), ("maxos-two", "# sources: dxvk\n# shares: shared\n")):
         write(f"{folder}/packages/{name}/package.sh", f'{source}Section=admin\nArchitecture=all\nDepends=""\nDescription="A test\n It only has one file."\n\nbuild() {{ :; }}\ninstall_files() {{ install -Dm644 file "$DEST/usr/share/{name}/file"; }}\n')
         write(f"{folder}/packages/{name}/file", "first\n")
+    write(f"{folder}/shared/picture", "a picture\n")
     for name in ("news", "holds", "next"):
         write(f"{folder}/release/{name}.json", "{}\n")
     # The version that comes later has the same content. The real servers are not asked for anything.
@@ -160,6 +161,22 @@ def main():
         check("Unchanged packages are not published again", testing["maxos-two"] == first["maxos-two"])
         told = run("look", "--build", "20270104.1")
         check("What is only in the testing channel is not built again", told.get("build") == "no", told)
+        shutil.copytree(source, folder + "/another/place")
+        marks = [subprocess.run(["bash", f"{place}/build/mkpkg.sh", "--hashes"], env={**os.environ, "MAXOS_BUILD": "1"}, capture_output=True, text=True, check=True).stdout for place in (source, folder + "/another/place")]
+        check("The same source in another folder counts as the same", marks[0] == marks[1] and "maxos-two " in marks[0], marks)
+        # Others have something newer while this version is on its way
+        before = {}
+        for name in ("VERSION", "build/sources.list", "release/news.json", "release/holds.json"):
+            with open(f"{source}/{name}", encoding="utf-8") as f:
+                before[name] = f.read()
+        newer.append({"name": "dxvk", "old": "3.2.1", "new": "3.2.2"})
+        told = run("look", "--build", "20270104.2")
+        check("Newer parts from others don't start its three days anew", told.get("build") == "no", told)
+        told = run("look", "--build", "20270104.3", "--patience", "0")
+        check("When it does not get to everybody, they are taken", told.get("build") == "yes" and told.get("version") == "1.0.1", told)
+        newer.clear()
+        for name, text in before.items():
+            write(f"{source}/{name}", text)
         run("promote")
         check("It stays there for three days", offered("stable") == stable)
         run("promote", "--days", "0")

@@ -69,7 +69,7 @@ such a change; Windows brings them itself.
 - A computer with the last published ISO takes everything that Debian and MaxOS offer today, in both channels. Its clock is two days ahead, so that it also meets what is only held back until then, before anybody else does.
 - It also asks whether NVIDIA's drivers for newer and older cards could still be installed today.
 - When something does not work, that computer finds out which part is to blame by leaving it out. Everybody else is then kept from that version for two weeks (`release/holds.json`).
-- What was in the testing channel for three days without trouble goes to everybody.
+- What was in the testing channel for three days without trouble goes to everybody. Until then, newer parts from others wait, so that they don't start the three days anew. If a version still isn't with everybody after four days, they are taken, because one of them may be the cure.
 - It also tells GitHub that the timed jobs are still needed. Otherwise they would stop after 60 days without a change.
 
 **Next Debian** (every week)
