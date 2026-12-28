@@ -11,7 +11,7 @@ cache=/var/cache/maxos
 export RUSTUP_HOME=$cache/rustup CARGO_HOME=$cache/cargo
 work=${MAXOS_WORK:-/var/tmp/maxos-build}/usb-maker
 mkdir -p "$work"
-rsync -a --delete --exclude target --exclude ui/fonts --exclude ui/pictures "$here/" "$work/source/"
+rsync -a --no-owner --no-group --delete --exclude target --exclude ui/fonts --exclude ui/pictures "$here/" "$work/source/"
 bash "$here/pictures.sh" "$work/source"
 . "$here/address.sh"
 cd "$work/source"

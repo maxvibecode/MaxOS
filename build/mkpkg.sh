@@ -76,7 +76,7 @@ build_one() {
 		DEST=/var/tmp/maxos-build/dest/$name
 		rm -rf "$BUILD" "$DEST"
 		mkdir -p "$BUILD" "$DEST/DEBIAN"
-		rsync -a --chmod=D755,F644 "$src/" "$BUILD/"
+		rsync -a --no-owner --no-group --chmod=D755,F644 "$src/" "$BUILD/" # the checkout may belong to somebody else; Wine refuses such a folder
 		# A checkout made on Windows may carry CRLF line endings.
 		{ grep -rlIZ $'\r$' "$BUILD" || true; } | xargs -0 -r sed -i 's/\r$//'
 		build() { :; }
