@@ -1,6 +1,6 @@
 # MaxOS: status
 
-Last updated: 28 December 2026, 16:25. Updated at every milestone, so that a new session can continue from here.
+Last updated: 29 December 2026, 01:10. Updated at every milestone, so that a new session can continue from here.
 
 ## Right now: MaxOS is online and updates itself
 
@@ -34,7 +34,11 @@ An agent that had not built MaxOS tested the candidate of 09:36 and found 15 thi
 folders in some zip files, and technical addresses such as `trash:///` in Files. **There was no second independent test after that.**
 
 Next:
-1. **Look at the first runs that the clock starts**, and at 1.0.1 going to everybody around 31 December. How MaxOS got online:
+1. **Does GitHub's clock start the timed jobs?** On 28 December it started neither Build (03:23 UTC) nor Watch (06:47 UTC), although
+   both were switched on. Without it 1.0.1 does not reach everybody. Since 29 December, 09:02 UTC, both have four times a day
+   (`pipeline.py due` keeps the long test to once a day). Look with `gh run list --event schedule`. If there is still nothing: touch the
+   workflow files once more, then ask GitHub's support. Watch was started once by hand at 09:02 UTC (run 52487045239), its first run at
+   GitHub: read its result. If all is well, 1.0.1 goes to everybody by itself on 1 January, UTC. How MaxOS got online:
    the owner said yes on 27 December, and the source went to the public repository `maxvibecode/MaxOS` with
    `tools/publish-setup.sh`, and GitHub builds it from there (`docs/UPDATES.md`). An ISO built before that day doesn't know the
    address and gets only Debian's updates. The key and the source are there. The first runs stopped at differences between GitHub's
