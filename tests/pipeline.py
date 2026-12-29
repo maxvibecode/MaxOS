@@ -178,6 +178,19 @@ def main():
         newer.clear()
         for name, text in before.items():
             write(f"{source}/{name}", text)
+        # GitHub's clock starts the daily test several times a day
+        event, real = os.environ.get("GITHUB_EVENT_NAME"), publish.waiting
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        said = [run("due").get("due")]
+        for hours, age in ((6, 0.5), (21, 0.5), (6, 3.1), (6, None)):
+            write(hub + "/tested", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600)))
+            publish.waiting = lambda age=age: age
+            said.append(run("due").get("due"))
+        publish.waiting = real
+        os.environ.pop("GITHUB_EVENT_NAME")
+        if event:
+            os.environ["GITHUB_EVENT_NAME"] = event
+        check("The daily test runs once a day, and again when a version had its three days", said == ["yes", "no", "yes", "yes", "no"], said)
         run("promote")
         check("It stays there for three days", offered("stable") == stable)
         run("promote", "--days", "0")

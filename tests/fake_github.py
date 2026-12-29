@@ -79,6 +79,11 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         d = data()
         if re.fullmatch(r"/repos/[^/]+/[^/]+/issues", path):
             return self.answer(d.get("issues", []))
+        if re.fullmatch(r"/repos/[^/]+/[^/]+/actions/artifacts", path):
+            if not os.path.exists(FOLDER + "/tested"):
+                return self.answer({"artifacts": []})
+            with open(FOLDER + "/tested", encoding="utf-8") as f:  # when the daily test ran
+                return self.answer({"artifacts": [{"created_at": f.read()}]})
         if m := re.fullmatch(r"/repos/[^/]+/[^/]+/git/ref/tags/(.+)", path):
             r = next((r for r in d["releases"] if r["tag_name"] == m[1] and not r["draft"]), None)
             return self.answer({"object": {"sha": r["target_commitish"]}} if r else {"message": "Not Found"}, 200 if r else 404)

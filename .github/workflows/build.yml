@@ -8,8 +8,8 @@ on:
     branches: [main]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
-  schedule:
-    - cron: "23 3 * * *"
+  schedule: # four times, because GitHub leaves some out when it is busy; mostly there is nothing to do
+    - cron: "23 3,9,15,21 * * *"
   workflow_dispatch:
     inputs:
       force:

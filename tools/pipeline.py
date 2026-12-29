@@ -370,6 +370,17 @@ def debian(_):
     return tell(codename=names["stable"] if names["stable"] != ours else names["testing"], released="yes" if names["stable"] != ours else "no")
 
 
+def due(_):
+    """GitHub's clock leaves out some times, so it starts the daily test four times a day. Once is enough,
+    except when a version has had its three days: then nobody has to wait for it until the next day."""
+    age = publish.waiting()
+    past = publish.ask("GET", "/actions/artifacts?name=stable&per_page=1")["artifacts"]  # only a test that ran leaves one
+    hours = (time.time() - datetime.datetime.fromisoformat(past[0]["created_at"].replace("Z", "+00:00")).timestamp()) / 3600 if past else None
+    now = os.environ.get("GITHUB_EVENT_NAME") != "schedule" or hours is None or hours > 20 or age is not None and age >= 3
+    summary(f"The last daily test: {f'{hours:.0f} hours ago' if past else 'never'}. The testing channel: {'nothing new' if age is None else f'{age:.1f} days old'}. {'It runs now.' if now else 'It is not time yet.'}")
+    return tell(due="yes" if now else "no")
+
+
 def alive(_):
     """One line in the log per workflow; nothing else changes"""
     for name in sorted(os.listdir(f"{SOURCE}/.github/workflows")):
@@ -409,6 +420,7 @@ def main():
     s.add_argument("--build")
     s.set_defaults(run=hold)
     sub.add_parser("debian").set_defaults(run=debian)
+    sub.add_parser("due").set_defaults(run=due)
     sub.add_parser("alive").set_defaults(run=alive)
     s = sub.add_parser("issue")
     s.add_argument("title")
