@@ -1,10 +1,10 @@
 # MaxOS: status
 
-Last updated: 28 December 2026, 10:50. Updated at every milestone, so that a new session can continue from here.
+Last updated: 28 December 2026, 16:25. Updated at every milestone, so that a new session can continue from here.
 
 ## Right now: MaxOS is online and updates itself
 
-**Online since 28 December: 1.0.0 (build 20261228.16) for everybody, and 1.0.1 (build 20261228.21) in the testing channel.** The
+**Online since 28 December: 1.0.0 (build 20261228.16) for everybody, and 1.0.1 (build 20261228.22) in the testing channel.** The
 workflow Watch gives 1.0.1 to everybody after three days. Checked from the public address: the signature, all packages, the ISO,
 installations with Secure Boot and with BIOS, the USB Maker for Windows (practice mode, exact copy), and **the first real update
 from one published version to the next**: a computer with 1.0.0 found 1.0.1 at GitHub, installed it by itself, and everything worked
@@ -59,7 +59,8 @@ Next:
    USB Maker for Windows wrote everything and then stopped with "Incorrect function (os error 1)". Windows has no command that empties
    the cache of a whole drive, so it would probably have stopped on every drive. Practice mode writes to a file and never showed that.
    Now this answer doesn't count as a broken drive, everything is still read back, and Windows is told about the new partitions only
-   after that. Tests in `write.rs`. **Not yet confirmed on the real drive.**
+   after that. Tests in `write.rs`. With the repaired version all of MaxOS's partitions are on a second real drive;
+   the owner has not said yet whether the last page appeared and whether a computer starts from it.
 3. The Windows machine with a real Windows, as soon as there is a Windows ISO.
 
 `build.cmd try` opens the ISO in a window on Windows (`tests/try.sh`). Its virtual drive in `/var/tmp/maxos-build/try` belongs to the owner.
@@ -108,6 +109,10 @@ without any newer instructions. **Real graphics cards can't be tested on the bui
 - Rare fault: about 1 in 150 live starts ended at a sign-in screen without an account. Retries and a self-repair are written
   (`live-setup`, `greetd-config`), but the cause is unknown and the repair is not tested.
 - MaxOS's own screens are in English only.
+- The USB Maker for Windows is not signed. Since 28 December Microsoft Defender deletes the one of 1.0.0 as
+  `Behavior:Win32/Persistence.A!ml`, a guess by a computer model. The repaired one of 1.0.1 is not flagged so far. The page of the stable
+  version keeps the old one, which can't finish on a real drive anyway, until 1.0.1 is with everybody. Ways that last, both through the
+  owner: a report to Microsoft (aka.ms/wdsi), and free signing for open source by the SignPath Foundation (signpath.org).
 - Can't be tested here: real graphics cards, cameras of newer Intel laptops, writing a real USB drive from Windows, a real Windows.
 
 All known gaps compared with Windows 11 and Linux desktops: [PARITY.md](PARITY.md).
